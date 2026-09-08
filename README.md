@@ -10,13 +10,63 @@ Version 0.1 establishes the project foundation with:
 - Complete directory structure and module organization
 - Centralized configuration system
 - Basic application entry point
-- Placeholder modules for all core functionality
+- **Sensor Simulator** for generating test physiological data
+- Placeholder modules for remaining core functionality
 
-**Current Status:** Project setup complete
+**Current Status:** Sensor Simulator implemented
 
-## Current Sensor Source
+## Sensor Simulator
 
-For v0.1, sensor data comes from a **simulator** that generates synthetic physiological signals. The simulator will be replaced by real hardware in future versions.
+### Why it exists
+
+Physical hardware (ESP32 + MAX30102 + GSR + MPU6050) is not yet available. The sensor simulator generates realistic synthetic physiological data so the downstream software pipeline (signal processing, state detection, recommendations) can be developed and tested against controlled inputs.
+
+When the ESP32 hardware arrives, this module will be swapped out for a live sensor source. **No downstream modules need to change** — they consume the same `SensorReading` data structure regardless of the data source.
+
+### Current sensor fields
+
+| Field | Unit | Source (future hardware) |
+|-------|------|--------------------------|
+| `timestamp` | ISO 8601 datetime | System clock on ESP32 |
+| `heart_rate` | BPM | MAX30102 PPG sensor |
+| `gsr` | µS (microsiemens) | GSR/EDA sensor |
+| `motion` | g-force magnitude | MPU6050 accelerometer |
+
+### Test scenarios
+
+The simulator supports five scenarios, each producing controlled test data for a specific pipeline-testing purpose. **These are software test signals, not medically accurate physiology.**
+
+| Scenario | Purpose | Key characteristics |
+|----------|---------|---------------------|
+| **baseline** | Establish individual baseline | Stable HR/GSR, low motion, small natural variation |
+| **normal** | Typical daily readings | Moderate natural variation, low-moderate movement |
+| **elevated** | Sustained physiological change | Higher HR and GSR vs baseline, low motion |
+| **relaxation** | Post-activity recovery | Gradual decrease from elevated toward resting |
+| **motion_artifact** | Signal quality testing | High movement, unstable HR/GSR, sudden spikes |
+
+### Quick start
+
+```bash
+# Run the CLI demo (30 seconds of data for 3 scenarios)
+python -m app.sensors.simulator
+
+# Generate readings programmatically
+from app.sensors import SensorSimulator
+
+sim = SensorSimulator(scenario="baseline", seed=42)
+readings = sim.generate(duration_seconds=60)
+sim.save_csv(readings, "baseline_60s.csv")
+```
+
+### Reproducibility
+
+Pass the same `seed` to get identical output every time:
+
+```python
+a = SensorSimulator(scenario="baseline", seed=42)
+b = SensorSimulator(scenario="baseline", seed=42)
+assert a.generate() == b.generate()
+```
 
 ## Future Hardware
 
@@ -52,6 +102,9 @@ MindMitra/
 │   ├── main.py              # Application entry point
 │   ├── config.py            # Centralized configuration
 │   ├── sensors/             # Sensor data collection
+│   │   ├── __init__.py
+│   │   ├── models.py        # SensorReading dataclass
+│   │   └── simulator.py     # SensorSimulator + CLI demo
 │   ├── processing/          # Signal processing & feature extraction
 │   ├── baseline/            # Baseline calibration
 │   ├── state/               # Real-time state detection
@@ -63,7 +116,7 @@ MindMitra/
 │   ├── database/            # SQLite data storage
 │   └── dashboard/           # Visualization (future)
 ├── data/
-│   ├── raw/                 # Raw sensor data
+│   ├── raw/                 # Raw sensor data (CSV exports)
 │   ├── processed/           # Processed features
 │   └── exports/             # Exported reports
 ├── tests/                   # Unit tests
@@ -102,13 +155,19 @@ source .venv/bin/activate
 # Install dependencies
 pip install -r requirements.txt
 
-# Run the application
-python -m app.main
+# Run the sensor simulator demo
+python -m app.sensors.simulator
+
+# Run tests
+pytest tests/ -v
 ```
 
 ## Usage
 
 ```bash
+# Run the sensor simulator demo
+python -m app.sensors.simulator
+
 # Start MindMitra
 python -m app.main
 ```
@@ -118,7 +177,7 @@ python -m app.main
 - [x] Project structure created
 - [x] Configuration system implemented
 - [x] Application entry point established
-- [ ] Sensor simulator (v0.2)
+- [x] Sensor simulator with 5 scenarios
 - [ ] Signal processing (v0.3)
 - [ ] Database schema (v0.4)
 - [ ] Recommendation engine (v0.5)
