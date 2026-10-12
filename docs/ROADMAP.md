@@ -22,11 +22,14 @@
 
 
 ## Phase 3 — Signal processing
-- [ ] Validate values, units, missing data, and rail conditions.
-- [ ] Add PPG signal-quality and beat-validity checks.
+- [x] Validate values, missing data, non-finite values, stale data, and rail conditions.
+- [x] Add beat-validity and motion-sensor quality checks (movement, stationary gravity sanity, gyro bias).
+- [ ] Validate/confirm sensor units (motion chip identity and scales still provisional).
+- [ ] Add PPG signal-quality window features.
 - [ ] Add GSR baseline-relative features.
-- [ ] Add movement/artifact features.
 - [ ] Add per-person baseline collection and versioning.
+
+> Quality/validation layer implemented in `app/processing/quality.py` (see docs/DATA_QUALITY.md). Feature extraction, unit validation, and baselines remain.
 
 ## Phase 4 — Local storage and dashboard
 - [ ] Add SQLite repositories/migrations.

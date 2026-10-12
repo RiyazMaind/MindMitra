@@ -125,6 +125,42 @@ SIGNAL_PROCESSING = {
 }
 
 
+# ── Sensor data quality & validation (Phase 2) ──────────────────────
+# Thresholds for the modular quality checks in app/processing/quality.py.
+# These are plausibility/range limits for validation, not physiology.
+# Motion values are provisional until the chip/scales are confirmed
+# (docs/DATA_CONTRACT.md caveats).
+QUALITY = {
+    # MAX30102 BPM estimate (0 = "no valid beat", handled by beat_validity)
+    "bpm_min": 20.0,
+    "bpm_max": 220.0,
+    # MAX30102 IR: 18-bit raw sample
+    "ir_min": 0,
+    "ir_max": 262143,
+    # GSR ADC: 12-bit nominal range, rail margin used to flag saturation
+    "gsr_adc_min": 0,
+    "gsr_adc_max": 4095,
+    "gsr_rail_margin": 32,
+    # Motion (provisional scaling, units NOT confirmed yet)
+    "accel_axis_max": 39.2,     # m/s^2 (4 g) per axis
+    "gyro_axis_max": 8.0,       # rad/s per axis
+    "accel_magnitude_max": 49.05,  # m/s^2 (5 g) vector magnitude
+    "accel_magnitude_tolerance": 0.5,  # |magnitude - sqrt(ax^2+...)|
+    # Stationary gravity sanity (expected ~9.81 m/s^2)
+    "gravity_reference": 9.81,
+    "gravity_min": 9.0,
+    "gravity_max": 10.5,
+    "gravity_deviation_tolerance": 0.5,
+    # Stale data: device time_ms gap considered a dropped/stuck stream
+    "stale_gap_ms": 1000,
+    # Motion windows
+    "motion_window_size": 50,
+    "movement_std_threshold": 0.5,   # std of accel magnitude: above = moving
+    "gyro_still_bias_max": 0.3,      # mean gyro magnitude while still (rad/s)
+    "min_motion_samples": 5,
+}
+
+
 # ── Recommendation engine defaults (placeholder) ────────────────────
 RECOMMENDATION = {
     "stress_threshold_low": 0.3,

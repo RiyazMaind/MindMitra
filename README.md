@@ -86,6 +86,19 @@ python -m app.sensors.ingest --source file --file tests/fixtures/esp32_sample.cs
 Output goes to `data/raw/<session_id>.csv` (accepted rows, raw values) and
 `data/raw/<session_id>.errors.csv` (rejected/skipped diagnostics).
 
+## Sensor Data Quality
+
+The quality layer (`app/processing/quality.py`) annotates readings with
+modular checks for missing/non-finite values, implausible ranges, GSR rails,
+stale data, and motion-sensor quality. It never modifies raw data.
+
+```bash
+# Assess a raw session CSV; writes <input>.quality.csv (raw file untouched)
+python -m app.processing.quality_cli --input data/raw/<session_id>.csv
+```
+
+See `docs/DATA_QUALITY.md` for the checks, thresholds, and limitations.
+
 ## Future Hardware
 
 - **ESP32** microcontroller
@@ -197,7 +210,8 @@ python -m app.main
 - [x] Application entry point established
 - [x] Sensor simulator with 5 scenarios
 - [x] ESP32 serial CSV ingestion (parse, validate, timestamp, save raw)
-- [ ] Signal processing (v0.3)
+- [x] Sensor data quality & validation (ranges, missing, stale, motion)
+- [ ] Signal processing features (v0.3)
 - [ ] Database schema (v0.4)
 - [ ] Recommendation engine (v0.5)
 - [ ] Dashboard (v0.6)
