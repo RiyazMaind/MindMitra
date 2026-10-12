@@ -27,8 +27,8 @@ MindMitra is **not** a stress classifier or a medical device. The student explic
 - The motion module responds at I²C address `0x68`. Its `WHO_AM_I` register returns `0x70`, not the standard MPU6050 value, so the exact chip and conversion scales remain unconfirmed. Direct-register readings use provisional MPU6050-compatible assumptions.
 - GSR analog readings are available on GPIO 4; stability and electrical range still need validation.
 - Python serial collection, data-quality/validation checks, and windowed feature extraction are implemented and tested.
-- The activity catalogue, Phase A rule-based recommendation, pre/post response analysis (subjective separate from physiological), Phase B per-student personalization, and the SQLite schema/migrations/session logging are implemented and tested.
-- Per-student baselines, the dashboard, BLE, and Phase C (contextual bandit / ML) remain planned. MindMitra does not estimate a "stress state"; there is no stress classifier in the codebase.
+- The activity catalogue, Phase A rule-based recommendation, pre/post response analysis (subjective separate from physiological), Phase B per-student personalization, the SQLite schema/migrations/session logging, and the local dashboard are implemented and tested.
+- Per-student baselines, BLE, and Phase C (contextual bandit / ML) remain planned. MindMitra does not estimate a "stress state"; there is no stress classifier in the codebase.
 
 ## Documentation rules
 

@@ -84,7 +84,7 @@ The loop is **student-driven**: the student selects the need, and physiology is 
 ### 9. Storage and UI — `app/database/`, `app/dashboard/`
 - SQLite stores students, sessions, recommendation/response records, and feature windows; raw readings stay in CSV and are linked by path (`docs/DATA_MODEL.md`).
 - Migrations are additive and versioned (`PRAGMA user_version`); existing data is never dropped or reset.
-- The dashboard is a lightweight local view of live values, quality, the recommended activity, and history (future).
+- The dashboard (`app/dashboard/`) is a lightweight local Streamlit view of the closed-loop workflow: need selection, pre/post windows, the recommended activity with its explanation, response analysis, personalization, and history. Its orchestration (`app/dashboard/service.py`) is UI-free and reuses the modules above; the Streamlit entry point (`app/dashboard/app.py`) contains no recommendation or analysis logic.
 
 ## Repository boundary
 
@@ -96,4 +96,4 @@ The implementation lives under `app/` (Python), with design contracts and decisi
 
 ## Current implementation status
 
-Implemented and tested: ingestion (`app/sensors`), quality checks and windowed features (`app/processing`), the activity catalogue (`app/activities`), Phase A recommendation (`app/recommendation`), response analysis (`app/response`), Phase B personalization (`app/personalization`), and SQLite schema/migrations/session logging (`app/database`). Hardware capture has been exercised at the bench level only; the dashboard, per-student baselines, BLE, and Phase C ML remain planned.
+Implemented and tested: ingestion (`app/sensors`), quality checks and windowed features (`app/processing`), the activity catalogue (`app/activities`), Phase A recommendation (`app/recommendation`), response analysis (`app/response`), Phase B personalization (`app/personalization`), SQLite schema/migrations/session logging (`app/database`), and the local dashboard (`app/dashboard`). The dashboard's session orchestration is unit-tested; its Streamlit UI has **not** been run in this repository because Streamlit was not installable in the development environment. Hardware capture has been exercised at the bench level only; per-student baselines, BLE, and Phase C ML remain planned.

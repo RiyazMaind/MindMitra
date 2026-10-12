@@ -72,10 +72,14 @@ Per-student activity scores are shrunk toward a neutral prior with a minimum-obs
 
 WESAD may be used for isolated signal-processing experiments. It must not be described as training MindMitra's personalized activity recommender, which is based on MindMitra's own activity-response data.
 
+## D-015 — The dashboard is a thin Streamlit client over SQLite
+**Status:** Accepted.
+
+The first dashboard is a local Streamlit app (`app/dashboard/app.py`) that reads and writes the SQLite database directly through `app.database.Database`; no separate backend or streaming layer is introduced. All session orchestration lives in a UI-free service (`app/dashboard/service.py`) that reuses the existing recommendation, response, and personalization modules, so it is unit-testable without Streamlit. The UI holds no recommendation or analysis logic. Because Streamlit is the only added runtime dependency and the simulator drives capture, no hardware is required. Simulated readings are mapped onto the versioned ESP32 contract by `app.sensors.simulated` so the same quality/feature layers run either way.
+
 ## Open implementation choices
 
 - Final API/CLI boundaries for a session orchestration loop.
-- Whether the first dashboard reads the local SQLite database directly or a small local streaming layer.
 - Exact pre/post window lengths after initial data collection.
 - Per-student baseline update policy and minimum acceptable data quality.
 - The exact Phase C model choice and its offline evaluation protocol.

@@ -61,7 +61,7 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] SQLite schema with additive, versioned migrations.
 - [x] Session recommendation/response/feature-window logging.
 - [x] Seed the activity catalogue.
-- [ ] Lightweight local dashboard (live values, quality, recommendation, history).
+- [x] Lightweight local dashboard (need selection, pre/post capture, recommendation, response analysis, personalization, history).
 - [ ] CSV export of session history.
 
 ## Phase 9 — Context features and wearable iteration

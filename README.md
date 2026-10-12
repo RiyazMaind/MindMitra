@@ -48,7 +48,7 @@ MindMitra/
 │   ├── baseline/            # Per-student baselines (planned)
 │   ├── context/             # Non-sensor context (planned)
 │   ├── state/               # Reserved; no stress classification (see docs/DECISIONS.md)
-│   └── dashboard/           # Local UI (future)
+│   └── dashboard/           # Local Streamlit dashboard (closed-loop UI)
 ├── docs/                    # Design and reference documentation (start at docs/README.md)
 ├── tests/                   # Unit and integration tests
 ├── requirements.txt
@@ -144,6 +144,19 @@ with Database("data/mindmitra.db") as db:
 
 Each session records the anonymous student id, session id and timestamps, selected need, available time/context, recommended and performed activity, duration and completion, pre/post sensor features, signal-quality and motion indicators, subjective feedback, separate physiological-response features, and the recommendation method.
 
+### Local dashboard (Streamlit)
+
+A lightweight laptop UI for the full closed-loop workflow: select a need, capture a pre-activity window (simulator scenario selectable), receive an explainable recommendation, run the guided activity, capture a post-activity window, give feedback, and view the response analysis, personalization update, and history.
+
+```bash
+pip install -r requirements.txt
+streamlit run app/dashboard/app.py
+# or
+python -m app.dashboard
+```
+
+The Streamlit layer reads/writes the local SQLite database (`data/mindmitra.db`) and reuses the existing recommendation, response, and personalization modules; it contains no recommendation or analysis logic of its own. Sensor capture uses the simulator, so no hardware is required.
+
 ## Hardware
 
 - **ESP32-S3** microcontroller (or compatible ESP32)
@@ -181,12 +194,12 @@ There is no lint/type-check configuration in the repository; `pytest` is the ver
 - [x] Pre/post response analysis (subjective separate from physiological)
 - [x] Phase B per-student personalization profile
 - [x] SQLite schema, additive migrations, session logging
+- [x] Local dashboard (Streamlit) for the closed-loop workflow
 - [ ] Per-student baseline collection and versioning
-- [ ] Local dashboard
 - [ ] Phase C contextual-bandit / ML evaluation (after sufficient real data)
 - [ ] BLE transport and wearable iteration
 
-Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository.
+Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository. The dashboard's session orchestration is unit-tested; its Streamlit UI has not been run in this repository (Streamlit was not installable in the development environment).
 
 ## Documentation
 

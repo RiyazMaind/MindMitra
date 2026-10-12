@@ -48,7 +48,7 @@ Build a closed-loop prototype in which the student's selected need drives a reco
 4. Pre/post response analysis separating subjective feedback from physiological response.
 5. Phase B lightweight personalization from accumulated history.
 6. SQLite storage with additive migrations plus CSV export.
-7. A lightweight local dashboard (planned).
+7. A lightweight local dashboard (Streamlit) for the closed-loop workflow.
 
 ## Later or optional
 

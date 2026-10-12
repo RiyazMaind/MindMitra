@@ -4,3 +4,4 @@ scipy
 scikit-learn
 pyserial
 pytest
+streamlit>=1.30

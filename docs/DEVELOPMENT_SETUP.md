@@ -27,7 +27,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Dependencies (`requirements.txt`): `numpy`, `pandas`, `scipy`, `scikit-learn`, `pyserial`, `pytest`. Core runtime modules use the standard library (`sqlite3`, `csv`, `statistics`). Do not add a dependency until a module needs it; Phase C is the only expected ML dependency.
+Dependencies (`requirements.txt`): `numpy`, `pandas`, `scipy`, `scikit-learn`, `pyserial`, `pytest`, `streamlit`. Core runtime modules use the standard library (`sqlite3`, `csv`, `statistics`). The only added runtime UI dependency is `streamlit`, used solely by `app/dashboard/`; the dashboard's orchestration (`app/dashboard/service.py`) imports no UI framework and stays unit-testable. Do not add a dependency until a module needs it; Phase C is the only expected ML dependency.
 
 ## Serial port
 
@@ -44,6 +44,7 @@ python -m app.sensors.ingest --source serial --port COM3 --duration 180
 python -m app.processing.quality_cli  --input data/raw/<session_id>.csv
 python -m app.processing.features_cli --input data/raw/<session_id>.csv
 python -m app.main                 # application entry point
+streamlit run app/dashboard/app.py # local closed-loop dashboard (or: python -m app.dashboard)
 pytest tests/ -v                   # verification command
 ```
 
