@@ -108,6 +108,14 @@ void retry_failed_sensors() {
   }
 }
 
+// Emit one contract row from the newest genuine IR sample and feed that
+// sample to the BPM estimator.  readIr() drains the whole sensor FIFO
+// (direct read; see max30102_sensor.cpp) and returns the newest sample.
+// The sensor FIFO runs at MAX30102_SAMPLE_RATE (100 Hz) while rows are
+// emitted at SAMPLE_RATE_HZ (25 Hz), so intermediate samples are decimated
+// by design: the estimator is fed exactly one genuine sample per emit tick,
+// matching its documented 25 Hz cadence (bpm_estimator.h).  No averaging is
+// applied, so the pulsatile component is preserved.
 void emit_sample(uint32_t now) {
   uint32_t ir = 0;
   if (!g_ppg.readIr(ir)) {
@@ -189,9 +197,10 @@ void loop() {
     g_hb_loops = g_loop_count;
     const uint32_t drows = g_rows_emitted - g_hb_rows;
     g_hb_rows = g_rows_emitted;
-    Serial.printf("# hb loops/s=%lu rows/s=%lu avail=%d streaming=%d\n",
+    Serial.printf("# hb loops/s=%lu rows/s=%lu avail=%d amp=%.1f beats=%lu streaming=%d\n",
                   (unsigned long)dloops, (unsigned long)drows,
-                  g_ppg.available(), g_streaming ? 1 : 0);
+                  g_ppg.available(), (double)g_bpm.amplitude(),
+                  (unsigned long)g_bpm.beats(), g_streaming ? 1 : 0);
   }
 
   if ((int32_t)(now - g_next_retry_ms) >= 0) {

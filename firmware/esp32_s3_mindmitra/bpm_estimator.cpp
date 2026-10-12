@@ -32,6 +32,7 @@ float BpmEstimator::update(uint32_t ir, uint32_t time_ms) {
   ac_max_ = fmaxf(ac, ac_max_ * 0.99f);
   ac_min_ = fminf(ac, ac_min_ * 0.99f);
   const float amplitude = ac_max_ - ac_min_;
+  amplitude_ = amplitude;
 
   if (amplitude < BPM_MIN_AMPLITUDE) {
     // Not enough pulsatile signal to look for beats.
@@ -53,6 +54,7 @@ float BpmEstimator::update(uint32_t ir, uint32_t time_ms) {
       const float instant = 60000.0f / (float)interval;
       if (instant >= BPM_MIN_VALID && instant <= BPM_MAX_VALID) {
         bpm_ = (bpm_ > 0.0f) ? (bpm_ * 0.7f + instant * 0.3f) : instant;
+        ++beats_;
       }
     }
     last_beat_ms_ = time_ms;

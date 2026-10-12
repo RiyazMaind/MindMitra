@@ -26,6 +26,13 @@ class BpmEstimator {
   // Most recent estimate (0.0 when unavailable).
   float bpm() const { return bpm_; }
 
+  // Diagnostic read-outs (no effect on the estimate): the current pulsatile
+  // envelope amplitude (peak-to-peak AC, same units as BPM_MIN_AMPLITUDE) and
+  // the number of accepted beats since power-up.  Used by the '# hb' line to
+  // distinguish "signal too small" from "no threshold crossings" on hardware.
+  float amplitude() const { return amplitude_; }
+  uint32_t beats() const { return beats_; }
+
  private:
   bool initialized_ = false;
   bool have_beat_ = false;
@@ -35,6 +42,8 @@ class BpmEstimator {
   float ac_min_ = 0.0f;
   float ac_max_ = 0.0f;
   float bpm_ = 0.0f;
+  float amplitude_ = 0.0f;
+  uint32_t beats_ = 0;
 
   uint32_t last_beat_ms_ = 0;
 };
