@@ -44,6 +44,7 @@ The loop is **student-driven**: the student selects the need, and physiology is 
 - Keep the serial data format stable and documented (`docs/DATA_CONTRACT.md`).
 - Report initialization failures and sensor availability explicitly.
 - Avoid claiming a sensor is validated merely because it responds over I²C.
+- Implemented in `firmware/esp32_s3_mindmitra/` (Arduino IDE / PlatformIO). It streams the 11-field contract at 115200 baud, ~25 Hz, prefixes all diagnostics with `#` (skipped by the parser), and never emits fabricated values: motion failures are sent as `nan`, and data rows are withheld while the required MAX30102 is unavailable. Build/wiring/protocol details are in `firmware/esp32_s3_mindmitra/README.md`.
 
 ### 2. Ingestion — `app/sensors/`
 - Read USB serial through PySerial during the first software phase (`sources.py`).
@@ -84,7 +85,8 @@ The loop is **student-driven**: the student selects the need, and physiology is 
 ### 9. Storage and UI — `app/database/`, `app/dashboard/`
 - SQLite stores students, sessions, recommendation/response records, and feature windows; raw readings stay in CSV and are linked by path (`docs/DATA_MODEL.md`).
 - Migrations are additive and versioned (`PRAGMA user_version`); existing data is never dropped or reset.
-- The dashboard (`app/dashboard/`) is a lightweight local Streamlit view of the closed-loop workflow: need selection, pre/post windows, the recommended activity with its explanation, response analysis, personalization, and history. Its orchestration (`app/dashboard/service.py`) is UI-free and reuses the modules above; the Streamlit entry point (`app/dashboard/app.py`) contains no recommendation or analysis logic.
+- The dashboard's Streamlit entry point (`app/dashboard/app.py`) is a live readout of the raw device stream: it opens the configured ESP32 port and continuously shows rows exactly as received, with no on-screen inputs or analysis. The closed-loop orchestration (`app/dashboard/service.py`) is UI-free and still reuses the modules above through the Python API.
+- Reading capture is pluggable (`app/sensors/capture.py`): a `CaptureSource` returns one window of contract `RawReading`s with diagnostics. The simulator is the default; `SerialCapture` reads a real ESP32-S3 over USB serial through the same parser. The service takes an optional `source`; the live view reads `SerialSource` directly.
 
 ## Repository boundary
 
@@ -96,4 +98,4 @@ The implementation lives under `app/` (Python), with design contracts and decisi
 
 ## Current implementation status
 
-Implemented and tested: ingestion (`app/sensors`), quality checks and windowed features (`app/processing`), the activity catalogue (`app/activities`), Phase A recommendation (`app/recommendation`), response analysis (`app/response`), Phase B personalization (`app/personalization`), SQLite schema/migrations/session logging (`app/database`), and the local dashboard (`app/dashboard`). The dashboard's session orchestration is unit-tested; its Streamlit UI has **not** been run in this repository because Streamlit was not installable in the development environment. Hardware capture has been exercised at the bench level only; per-student baselines, BLE, and Phase C ML remain planned.
+Implemented and tested: ingestion (`app/sensors`), quality checks and windowed features (`app/processing`), the activity catalogue (`app/activities`), Phase A recommendation (`app/recommendation`), response analysis (`app/response`), Phase B personalization (`app/personalization`), SQLite schema/migrations/session logging (`app/database`), and the local dashboard (`app/dashboard`). Capture is pluggable between the simulator (default) and real ESP32-S3 USB serial (`app/sensors/capture.py`). The dashboard's session orchestration and both capture sources are unit-tested; the Streamlit UI has **not** been run in this repository because Streamlit was not installable in the development environment. `SerialCapture` parsing is covered with injected fakes but has **not** been verified against physical hardware end-to-end; per-student baselines, BLE, and Phase C ML remain planned.

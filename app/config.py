@@ -109,9 +109,13 @@ INGESTION = {
 DATABASE_PATH = "data/mindmitra.db"
 
 
-# ── Future ESP32 configuration (placeholder) ────────────────────────
+# ── ESP32 serial defaults ───────────────────────────────────────────
+# `port` is only a default used by the ingest CLI and the dashboard's
+# manual-entry fallback; the dashboard still lists and lets you pick any
+# detected port at runtime.  COM6 is the bench port known to work with the
+# reference firmware; change it for your machine.
 ESP32 = {
-    "port": "COM3",  # Windows default
+    "port": "COM6",
     "baud_rate": 115200,
     "timeout": 1,
 }

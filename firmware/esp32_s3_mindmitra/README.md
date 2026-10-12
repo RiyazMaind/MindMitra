@@ -1,0 +1,194 @@
+# MindMitra ESP32-S3 Firmware
+
+Firmware for the MindMitra bench prototype. It reads a MAX30102 (PPG),
+an MPU6050/MPU6500-compatible motion sensor, and a GSR/EDA analog module,
+and streams one combined CSV record per sample over USB serial in the
+format the existing Python ingestion pipeline expects
+(`docs/DATA_CONTRACT.md`, `app/sensors/contract.py`).
+
+> **Not verified on physical hardware yet.** This firmware is written to
+> the documented contract and its output format is covered by host-side
+> tests, but it has **not** been flashed and exercised against all three
+> sensors in this repository. Treat heart rate, GSR, and motion units as
+> uncalibrated until you have tested them (see *Verification status*).
+
+---
+
+## 1. Serial record format (must match the host)
+
+One line per sample, 11 comma-separated fields, fixed order:
+
+```
+time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+```
+
+| Field | Type | Source | Unit / note |
+|---|---|---|---|
+| `time_ms` | integer | `millis()` at sample | ms since boot; resets on reboot |
+| `ir` | integer | MAX30102 IR FIFO | raw 18-bit count (0–262143) |
+| `bpm` | float | firmware heuristic | unvalidated estimate; `0` when no beat |
+| `gsr_adc` | integer | ADC on the GSR pin | raw 12-bit count (0–4095); **not** µS |
+| `ax`,`ay`,`az` | float | motion sensor | m/s², **provisional** scale |
+| `gx`,`gy`,`gz` | float | motion sensor | rad/s, **provisional** scale |
+| `accel_magnitude` | float | derived | m/s², `sqrt(ax²+ay²+az²)` |
+
+Example output:
+
+```
+# firmware=esp32-s3-mindmitra-0.1.0 contract=esp32-11field-v1 device=ESP32-S3 baud=115200 sample_hz=25
+# sensor max30102=ok mpu6050=ok whoami=0x70 gsr=ok
+time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+40,118213,68.5,501,-0.400,-4.110,9.240,0.071,0.143,-0.044,10.130
+80,118450,68.9,505,-0.380,-4.090,9.210,0.070,0.140,-0.045,10.100
+```
+
+Sampling: a fixed **25 Hz** cadence (configurable via `SAMPLE_RATE_HZ`),
+scheduled non-blocking with `millis()`.
+
+### Diagnostics channel
+
+Diagnostics share the serial port but are **always `#`-prefixed**, e.g.:
+
+```
+# info boot
+# warn mpu6050 init failed: motion fields will be nan
+# error max30102 init failed: no data rows until it recovers
+```
+
+The host parser (`app/sensors/parser.py`) treats any line starting with
+`#` as `SKIPPED`, and also skips the header and any comma-free line. The
+firmware never prints unprefixed debug text, so it cannot corrupt the data
+protocol. The ESP32 bootloader may print its own comma-free boot text
+(`ESP-ROM:...`); the parser skips that too.
+
+---
+
+## 2. Wiring (verify for your board before connecting anything)
+
+Both I²C sensors share one bus. Defaults in `config.h`:
+
+| Signal | Default pin | Notes |
+|---|---|---|
+| MAX30102 `SDA` / `SCL` | GPIO8 / GPIO9 | shared I²C bus, 400 kHz |
+| MPU6050 `SDA` / `SCL` | GPIO8 / GPIO9 | shared bus; `AD0`→GND ⇒ address `0x68` |
+| GSR `AO` (analog out) | GPIO4 | **ADC1** input (see below) |
+| MAX30102 / MPU6050 `VCC` | 3.3 V | check each breakout's regulator/voltage |
+| all modules `GND` | GND | common ground required |
+
+### GPIO and ADC verification (do not assume)
+
+- **ADC1 only.** On the ESP32-S3, only **ADC1 (GPIO1–GPIO10)** is reliable
+  for analog reads. ADC2 is shared with Wi-Fi. The GSR pin in `config.h`
+  (`GPIO4`) is an ADC1 pin, but change it to match your wiring.
+- **Avoid** GPIO19/GPIO20 (native USB D-/D+), GPIO43/GPIO44 (UART0
+  TX/RX), GPIO0/GPIO45/GPIO46 (strapping), and any pin used by your
+  module's flash/PSRAM. Check your specific dev-board schematic.
+- **Voltage range.** The firmware sets 12-bit resolution and the widest
+  attenuation (`ADC_11db`), giving roughly a 0–3.1 V input window. Confirm
+  your GSR module's output stays within that window and within the board's
+  3.3 V logic limit. If it can exceed 3.3 V, add a divider or level
+  shifter. Never feed 5 V into a GPIO.
+- The firmware does **not** assume any sensor calibration; it emits raw
+  counts.
+
+---
+
+## 3. Build and flash
+
+### Arduino IDE (primary toolchain)
+
+1. Install **Arduino IDE 2.x**.
+2. Add ESP32 support: *File → Preferences → Additional Board Manager
+   URLs* → `https://espressif.github.io/arduino-esp32/package_esp32_index.json`,
+   then *Boards Manager* → install **esp32 by Espressif Systems**.
+3. Install the sensor library: *Library Manager* → **“SparkFun MAX3010x
+   Pulse and Proximity Sensor Library”**.
+4. Open `firmware/esp32_s3_mindmitra/esp32_s3_mindmitra.ino` (the whole
+   folder with its `.h`/`.cpp` files must stay together).
+5. *Tools → Board* → **ESP32S3 Dev Module**. Set:
+   - **USB CDC On Boot: Enabled** (so `Serial` goes to the USB port),
+   - Flash Size / PSRAM: match your module,
+   - Upload Speed: `921600` (or lower if uploads are flaky).
+6. Select the COM port and click **Upload**.
+
+### PlatformIO (alternative)
+
+```bash
+cd firmware/esp32_s3_mindmitra
+pio run -t upload
+pio device monitor -b 115200
+```
+
+`platformio.ini` declares the board (`esp32-s3-devkitc-1`) and the
+SparkFun library.
+
+---
+
+## 4. Behavior and sensor failure handling
+
+- Each sensor is initialised and checked **independently**.
+- **MAX30102 unavailable:** reported via `# error`/`# warn`; **no data
+  rows** are emitted (the contract has no null for the integer `ir`
+  field). The firmware retries every 5 s and resumes streaming when the
+  PPG recovers.
+- **Motion sensor unavailable:** reported; the six motion fields (and
+  `accel_magnitude`) are emitted as `nan`, which the host stores as null
+  with a `non_finite:*` quality flag. **Zeros are never substituted.**
+- **GSR** is a plain ADC pin; it is always readable, so a disconnected
+  module shows as a rail value (near 0 or 4095), which the host quality
+  layer flags (`gsr_adc_rail_low` / `gsr_adc_rail_high`).
+- No fabricated physiological values are ever streamed.
+
+### Why motion reads `WHO_AM_I = 0x70`
+
+The bench module returns `0x70` (MPU6500/MPU9250 family), not the classic
+MPU6050 `0x68`. The accel/gyro register map is MPU6050-compatible, so the
+driver uses that map with the power-on full scales the firmware programs
+(±2 g, ±250 °/s). **Motion units remain provisional** until the exact chip
+and scales are confirmed.
+
+---
+
+## 5. Capture a real sample (replace the fixture)
+
+Once flashed, record real output and (optionally) replace the synthetic
+fixture used by the tests:
+
+```bash
+python -m app.sensors.ingest --source serial --port COM5 --duration 30
+# then copy the accepted rows to tests/fixtures/esp32_s3_mindmitra_sample.csv
+```
+
+Or use the dashboard (**Reading source → Real hardware**) which drives
+`SerialCapture`.
+
+---
+
+## 6. Verification status
+
+**Verified in software (this repository):**
+
+- The exact header string in `config.h` is checked against
+  `app/sensors/contract.py::HEADER_ROW` by
+  `tests/test_firmware_output.py` (guards against field-order drift).
+- The parser/ingestion path accepts representative firmware output
+  (`tests/fixtures/esp32_s3_mindmitra_sample.csv`): valid rows, `#`
+  diagnostics skipped, the header recognized, `nan` motion stored as null,
+  and malformed/short rows rejected.
+- `SerialCapture` consumes the same stream (test uses a fake serial port).
+
+**Still requires physical hardware testing (not done here):**
+
+- Flashing the ESP32-S3 and confirming all three sensors initialise.
+- Confirming genuine MAX30102 IR samples, GSR ADC behaviour, and motion
+  readings on the actual board and wiring.
+- Validating `bpm` against a reference pulse count (it is a heuristic and
+  may be inaccurate).
+- Confirming motion chip identity and scale factors; confirming the GSR
+  module's output voltage range.
+- End-to-end capture through `SerialCapture`/the dashboard with real
+  hardware.
+
+Do **not** describe physical sensor integration as complete until the
+flashed device has been tested with all available sensors and its output
+has been consumed by `SerialCapture`.

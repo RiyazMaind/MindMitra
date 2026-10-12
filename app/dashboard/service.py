@@ -1,10 +1,11 @@
 """Closed-loop session orchestration for the local dashboard.
 
-This module ties together existing pieces — simulated capture, windowed
-feature extraction, rule-based recommendation, pre/post response analysis,
-and SQLite logging — without re-implementing any of their logic.  It is
-deliberately free of any UI/Streamlit import so it can be unit-tested and
-reused from the command line.
+This module ties together existing pieces — sensor capture (simulator or
+real ESP32 serial), windowed feature extraction, rule-based
+recommendation, pre/post response analysis, and SQLite logging — without
+re-implementing any of their logic.  It is deliberately free of any
+UI/Streamlit import so it can be unit-tested and reused from the command
+line.
 
 A session runs in two steps so the UI can run the guided activity in
 between:
@@ -13,6 +14,10 @@ between:
     started = service.start_session(student_id="s-1", need="relaxation")
     ... run the guided activity ...
     completed = service.finish_session(started, feedback=...)
+
+Capture defaults to the simulator; pass a ``CaptureSource`` (e.g.
+``SerialCapture``) to read real hardware.  Either way the readings conform
+to the same versioned contract before any processing.
 
 Student needs are always supplied by the student; physiology is only ever
 *described* before and after the activity (docs/SAFETY_PRIVACY.md).
@@ -36,8 +41,13 @@ from app.recommendation import (
     RecommendationRequest,
 )
 from app.response import ResponseAnalysis, SubjectiveFeedback, analyze_response
+from app.sensors.capture import (
+    CaptureError,
+    CaptureResult,
+    CaptureSource,
+    SimulatorCapture,
+)
 from app.sensors.collector import new_session_id
-from app.sensors.simulated import simulate_raw_readings
 
 DEFAULT_WINDOW_SECONDS = 8.0
 DEFAULT_SAMPLING_RATE_HZ = 25
@@ -70,6 +80,8 @@ class StartedSession:
     activity: Optional[Activity]
     quality_status: str
     recommendation_id: Optional[int] = None
+    pre_capture: Optional[CaptureResult] = None
+    source_label: str = ""
 
     @property
     def activity_id(self) -> str:
@@ -91,6 +103,7 @@ class CompletedSession:
     analysis: ResponseAnalysis
     response_id: int
     personalization_score: Optional[float] = None
+    post_capture: Optional[CaptureResult] = None
 
     @property
     def session_id(self) -> str:
@@ -152,22 +165,28 @@ class DashboardService:
         available_time_seconds: Optional[int] = None,
         preferences: Sequence[str] = (),
         context: Optional[Mapping[str, Any]] = None,
+        source: Optional[CaptureSource] = None,
         pre_scenario: str = "normal",
         window_seconds: float = DEFAULT_WINDOW_SECONDS,
         sampling_rate_hz: int = DEFAULT_SAMPLING_RATE_HZ,
         seed: Optional[int] = None,
     ) -> StartedSession:
-        """Capture a pre-activity window and make a recommendation."""
+        """Capture a pre-activity window and make a recommendation.
+
+        ``source`` selects where readings come from; when omitted a
+        simulator capture is built from ``pre_scenario``/``seed``.
+        """
         self.db.seed_activities(self.catalog)
         session_id = new_session_id("session")
         ctx = dict(context or {})
 
-        pre_window, baseline_adc = self._capture(
-            pre_scenario,
+        capture_source = source or SimulatorCapture(
+            pre_scenario, sampling_rate_hz=sampling_rate_hz, seed=seed
+        )
+        pre_window, baseline_adc, pre_capture = self._capture(
+            capture_source,
             session_id=session_id,
             window_seconds=window_seconds,
-            sampling_rate_hz=sampling_rate_hz,
-            seed=seed,
         )
         quality_status = _quality_status(pre_window)
 
@@ -194,7 +213,7 @@ class DashboardService:
             context=ctx,
             quality_status=quality_status,
             recommendation_method=recommendation.method,
-            device=DEFAULT_DEVICE,
+            device=pre_capture.device or DEFAULT_DEVICE,
         )
         recommendation_id = self._log_recommendation(
             session_id=session_id,
@@ -222,12 +241,15 @@ class DashboardService:
             activity=activity,
             quality_status=quality_status,
             recommendation_id=recommendation_id,
+            pre_capture=pre_capture,
+            source_label=capture_source.label,
         )
 
     def finish_session(
         self,
         started: StartedSession,
         *,
+        source: Optional[CaptureSource] = None,
         post_scenario: str = "relaxation",
         feedback: Optional[SubjectiveFeedback] = None,
         completed: bool = True,
@@ -237,12 +259,13 @@ class DashboardService:
         seed: Optional[int] = None,
     ) -> CompletedSession:
         """Capture the post window, analyze it, and persist the session."""
-        post_window, _ = self._capture(
-            post_scenario,
+        capture_source = source or SimulatorCapture(
+            post_scenario, sampling_rate_hz=sampling_rate_hz, seed=seed
+        )
+        post_window, _, post_capture = self._capture(
+            capture_source,
             session_id=started.session_id,
             window_seconds=window_seconds,
-            sampling_rate_hz=sampling_rate_hz,
-            seed=seed,
             baseline_adc=started.baseline_adc,
         )
 
@@ -289,35 +312,30 @@ class DashboardService:
             analysis=analysis,
             response_id=response_id,
             personalization_score=score,
+            post_capture=post_capture,
         )
 
     # ── internal ─────────────────────────────────────────────────────
 
     def _capture(
         self,
-        scenario: str,
+        source: CaptureSource,
         *,
         session_id: str,
         window_seconds: float,
-        sampling_rate_hz: int,
-        seed: Optional[int],
         baseline_adc: Optional[float] = None,
     ):
-        readings = simulate_raw_readings(
-            scenario,
-            duration_seconds=window_seconds,
-            sampling_rate_hz=sampling_rate_hz,
-            seed=seed,
-            session_id=session_id,
-            device=DEFAULT_DEVICE,
-        )
+        result = source.capture(session_id=session_id, window_seconds=window_seconds)
+        if not result.readings:
+            raise CaptureError(result)
+        readings = result.readings
         if baseline_adc is None:
             baseline = compute_gsr_baseline(readings)
             baseline_adc = baseline.value if baseline.available else None
         window = compute_window_features(
             readings, window_index=0, baseline_adc=baseline_adc
         )
-        return window, baseline_adc
+        return window, baseline_adc, result
 
     def _log_recommendation(
         self,

@@ -5,8 +5,8 @@ Command-line entry point for collecting raw ESP32 sensor data.
 
 Examples::
 
-    # Live collection from an ESP32 on COM3 for up to 3 minutes
-    python -m app.sensors.ingest --source serial --port COM3 --duration 180
+    # Live collection from an ESP32 on COM6 for up to 3 minutes
+    python -m app.sensors.ingest --source serial --port COM6 --duration 180
 
     # Replay a recorded file (no hardware required)
     python -m app.sensors.ingest --source file --file tests/fixtures/esp32_sample.csv
@@ -38,7 +38,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Where to read from (default: serial).",
     )
     parser.add_argument(
-        "--port", default=ESP32["port"], help="Serial port, e.g. COM3."
+        "--port", default=ESP32["port"], help="Serial port, e.g. COM6."
     )
     parser.add_argument(
         "--baud", type=int, default=ESP32["baud_rate"], help="Serial baud rate."

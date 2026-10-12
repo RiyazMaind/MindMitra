@@ -49,6 +49,8 @@ MindMitra/
 │   ├── context/             # Non-sensor context (planned)
 │   ├── state/               # Reserved; no stress classification (see docs/DECISIONS.md)
 │   └── dashboard/           # Local Streamlit dashboard (closed-loop UI)
+├── firmware/
+│   └── esp32_s3_mindmitra/  # Reference ESP32-S3 firmware (Arduino IDE / PlatformIO)
 ├── docs/                    # Design and reference documentation (start at docs/README.md)
 ├── tests/                   # Unit and integration tests
 ├── requirements.txt
@@ -146,7 +148,9 @@ Each session records the anonymous student id, session id and timestamps, select
 
 ### Local dashboard (Streamlit)
 
-A lightweight laptop UI for the full closed-loop workflow: select a need, capture a pre-activity window (simulator scenario selectable), receive an explainable recommendation, run the guided activity, capture a post-activity window, give feedback, and view the response analysis, personalization update, and history.
+A live readout of the raw ESP32-S3 serial stream. It shows exactly what the
+device sends, row by row, with no inputs or analysis on screen: a blank cell is
+a missing/non-finite value (stored as null, never zero).
 
 ```bash
 pip install -r requirements.txt
@@ -155,15 +159,30 @@ streamlit run app/dashboard/app.py
 python -m app.dashboard
 ```
 
-The Streamlit layer reads/writes the local SQLite database (`data/mindmitra.db`) and reuses the existing recommendation, response, and personalization modules; it contains no recommendation or analysis logic of its own. Sensor capture uses the simulator, so no hardware is required.
+The port and baud rate come from `app.config.ESP32` (default port `COM6`,
+`115200` baud); override them without touching the UI via the `MINDMITRA_PORT`
+and `MINDMITRA_BAUD` environment variables. Readings are parsed exactly as sent
+(see `docs/DATA_CONTRACT.md`); no simulated values are mixed in. If the device
+disconnects, the view reports the error and reconnects rather than inventing
+values.
+
+The closed-loop orchestration (recommendation, response analysis, personalization,
+history) still lives in the UI-free `app/dashboard/service.py` and the Python API
+above; the SQLite database is unchanged.
+
+`SerialCapture`'s parsing is unit-tested with injected fakes and the reference
+firmware's output format is tested, but neither has been verified against a
+physical ESP32-S3 end-to-end.
 
 ## Hardware
 
 - **ESP32-S3** microcontroller (or compatible ESP32)
 - **MAX30102** pulse oximeter / heart-rate (PPG) sensor
 - **GSR/EDA** (electrodermal activity) sensor
-- **MPU6050** accelerometer/gyroscope (module identity still being confirmed — see caveats)
+- **MPU6050** accelerometer/gyroscope (module reports `WHO_AM_I = 0x70`, an MPU6500/MPU9250-family chip; identity and scales still being confirmed — see caveats)
 - **Optional** vibration motor for activity guidance
+
+Reference firmware that streams this contract is in `firmware/esp32_s3_mindmitra/` (Arduino IDE / PlatformIO). Build, flash, wiring, GPIO/ADC constraints, and the serial protocol are documented in `firmware/esp32_s3_mindmitra/README.md`. It defines an **ADC1-only** requirement for the GSR pin and a `#`-prefixed diagnostics channel that the parser skips.
 
 Transport is USB serial during development; BLE is a later phase behind the existing `ReadingSource` interface.
 
@@ -194,12 +213,16 @@ There is no lint/type-check configuration in the repository; `pytest` is the ver
 - [x] Pre/post response analysis (subjective separate from physiological)
 - [x] Phase B per-student personalization profile
 - [x] SQLite schema, additive migrations, session logging
-- [x] Local dashboard (Streamlit) for the closed-loop workflow
+- [x] Local dashboard (Streamlit): live raw readout of the real ESP32-S3 serial stream
+- [x] Pluggable capture (simulator available; real ESP32 serial is the dashboard default)
+- [x] Reference ESP32-S3 firmware emitting the 11-field contract (output format tested; device not yet verified)
+- [x] Closed-loop orchestration service (`app/dashboard/service.py`) with the recommendation, response, and personalization modules
+- [ ] Verify real ESP32-S3 serial capture end-to-end (flash firmware, confirm all sensors, consume via `SerialCapture`)
 - [ ] Per-student baseline collection and versioning
 - [ ] Phase C contextual-bandit / ML evaluation (after sufficient real data)
 - [ ] BLE transport and wearable iteration
 
-Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository. The dashboard's session orchestration is unit-tested; its Streamlit UI has not been run in this repository (Streamlit was not installable in the development environment).
+Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository. The dashboard's session orchestration and both capture sources are unit-tested, and the firmware's output format is covered by `tests/test_firmware_output.py`; however the Streamlit UI has not been run in this repository (Streamlit was not installable in the development environment), the firmware has not been flashed or tested against physical sensors here, and `SerialCapture` has not been exercised against real hardware.
 
 ## Documentation
 

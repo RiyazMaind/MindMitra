@@ -28,6 +28,8 @@ MindMitra is **not** a stress classifier or a medical device. The student explic
 - GSR analog readings are available on GPIO 4; stability and electrical range still need validation.
 - Python serial collection, data-quality/validation checks, and windowed feature extraction are implemented and tested.
 - The activity catalogue, Phase A rule-based recommendation, pre/post response analysis (subjective separate from physiological), Phase B per-student personalization, the SQLite schema/migrations/session logging, and the local dashboard are implemented and tested.
+- The Streamlit dashboard (`app/dashboard/app.py`) is a live readout of the raw device stream (no on-screen inputs, no simulation); the port/baud come from `app.config.ESP32` and can be overridden with `MINDMITRA_PORT`/`MINDMITRA_BAUD`. The UI-free closed-loop orchestration remains in `app/dashboard/service.py`. Serial parsing is unit-tested with fakes but not yet verified on physical hardware.
+- Reference firmware (`firmware/esp32_s3_mindmitra/`) streams the documented 11-field contract at 115200 baud / ~25 Hz with a `#`-prefixed diagnostics channel; its output format is tested (`tests/test_firmware_output.py`) but the firmware has not been flashed and verified against the physical board here.
 - Per-student baselines, BLE, and Phase C (contextual bandit / ML) remain planned. MindMitra does not estimate a "stress state"; there is no stress classifier in the codebase.
 
 ## Documentation rules

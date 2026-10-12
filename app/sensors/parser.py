@@ -7,8 +7,16 @@ RawReading, or reports why the line could not be used.
 Design rules (docs/DATA_CONTRACT.md):
     - Only rows with exactly 11 fields are data rows.
     - Startup/debug text and headers are skipped, not treated as data.
+      Header detection ignores spaces around the commas, so an older
+      firmware that printed ``time_ms, ir, bpm, ...`` is still recognised
+      as a header rather than counted as a malformed row.  Whitespace
+      around data fields is likewise tolerated.
     - Non-numeric numeric fields make a row malformed (rejected).
-    - Non-finite values (nan/inf) are stored as null with a quality flag.
+    - Integer fields accept integral decimals (older firmware printed
+      ``40.0``), but reject non-integral/non-finite values, so old
+      captures remain replayable without loosening the contract.
+    - Non-finite values (nan/inf) and empty float fields are stored as
+      null with a quality flag; a missing value is never turned into zero.
     - The host adds session id, firmware version, device, and a UTC
       receive timestamp.  The firmware's ``time_ms`` is preserved as-is.
 
@@ -41,6 +49,19 @@ class ParseStatus(str, Enum):
     SKIPPED = "skipped"
     WRONG_FIELD_COUNT = "wrong_field_count"
     MALFORMED = "malformed"
+
+
+def _is_header_row(text: str) -> bool:
+    """True when a line is the CSV header, ignoring spaces around fields.
+
+    Older firmware sometimes printed the header as
+    ``time_ms, ir, bpm, ...`` (spaces after the commas).  Those lines have
+    commas, so without this check they would be parsed as data and
+    rejected as malformed; recognising them as a header keeps the counts
+    honest.  Comparing against ``FIELDS`` is unambiguous because data rows
+    carry numbers, not field names.
+    """
+    return tuple(part.strip() for part in text.split(",")) == FIELDS
 
 
 @dataclass
@@ -138,7 +159,7 @@ def parse_line(
     if not stripped:
         return ParseOutcome(status=ParseStatus.SKIPPED, raw_line=raw_line)
 
-    if stripped == HEADER_ROW:
+    if stripped == HEADER_ROW or _is_header_row(stripped):
         return ParseOutcome(status=ParseStatus.HEADER, raw_line=raw_line)
 
     if stripped.startswith("#"):
@@ -166,12 +187,31 @@ def parse_line(
             try:
                 values[name] = int(text)
             except (TypeError, ValueError):
-                return ParseOutcome(
-                    status=ParseStatus.MALFORMED,
-                    raw_line=raw_line,
-                    error=f"field '{name}' is not an integer: {text!r}",
-                )
+                # Older firmware/collectors printed integer fields as
+                # decimal floats (e.g. "40.0").  Accept them when the
+                # value is integral so old captures stay replayable; a
+                # genuinely non-integer or non-finite value is malformed.
+                try:
+                    number = float(text)
+                except (TypeError, ValueError):
+                    return ParseOutcome(
+                        status=ParseStatus.MALFORMED,
+                        raw_line=raw_line,
+                        error=f"field '{name}' is not an integer: {text!r}",
+                    )
+                if not (math.isfinite(number) and number.is_integer()):
+                    return ParseOutcome(
+                        status=ParseStatus.MALFORMED,
+                        raw_line=raw_line,
+                        error=f"field '{name}' is not an integer: {text!r}",
+                    )
+                values[name] = int(number)
         else:
+            if text == "":
+                # Missing (empty) float field: store null, never zero.
+                values[name] = None
+                quality_flags.append(f"missing:{name}")
+                continue
             try:
                 number = float(text)
             except (TypeError, ValueError):

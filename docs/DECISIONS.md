@@ -77,6 +77,51 @@ WESAD may be used for isolated signal-processing experiments. It must not be des
 
 The first dashboard is a local Streamlit app (`app/dashboard/app.py`) that reads and writes the SQLite database directly through `app.database.Database`; no separate backend or streaming layer is introduced. All session orchestration lives in a UI-free service (`app/dashboard/service.py`) that reuses the existing recommendation, response, and personalization modules, so it is unit-testable without Streamlit. The UI holds no recommendation or analysis logic. Because Streamlit is the only added runtime dependency and the simulator drives capture, no hardware is required. Simulated readings are mapped onto the versioned ESP32 contract by `app.sensors.simulated` so the same quality/feature layers run either way.
 
+## D-016 — Capture is pluggable; the simulator stays the default
+**Status:** Accepted.
+
+Capture is abstracted behind a single `CaptureSource` strategy (`app/sensors/capture.py`) that returns one window of `RawReading` objects plus diagnostics. `SimulatorCapture` wraps `app.sensors.simulated` (software test signals, the default); `SerialCapture` reads real ESP32-S3 readings over USB serial through the existing `SerialSource`/`parse_line`, applying no simulation conversion and inventing no values. The dashboard service takes an optional `source` and otherwise defaults to the simulator, so existing simulator behaviour is unchanged. Capture reports an explicit status (`ok`/`empty`/`closed`/`error`); a transport error still returns the partial window, and the service raises `CaptureError` only when zero usable readings are available. Malformed, non-finite, or missing readings are handled by the parser/quality layers (null + flag), never substituted with zeros. The COM port and baud rate are chosen in the UI; the port is opened lazily and closed after every capture. Real hardware readings are **not yet verified end-to-end**; the parsing path is covered by injected fakes only.
+
+## D-017 — Firmware streams the contract; diagnostics are `#`-prefixed and never fake data
+**Status:** Accepted.
+
+The reference ESP32-S3 firmware (`firmware/esp32_s3_mindmitra/`) is written ABOVE the existing contract rather than changing it: it emits the exact 11 fields in order at 115200 baud / ~25 Hz, and its header string is checked against `app/sensors/contract.py::HEADER_ROW` by `tests/test_firmware_output.py` to prevent field-order drift. All non-data output is `#`-prefixed so the parser treats it as `SKIPPED`; the firmware never prints bare text that could be parsed as a row. To honour the "no zeros for missing data" rule, a failed motion sensor is emitted as `nan` (stored as null with a `non_finite:*` quality flag), and because the integer fields `ir`/`gsr_adc` cannot be null in this contract version, no data rows are emitted while the MAX30102 is unavailable (the firmware retries and resumes). The BPM value is an explicit, unvalidated heuristic and returns `0` when no plausible beat is found; motion units remain provisional (`WHO_AM_I = 0x70`). The firmware output format is software-tested; flashing and physical sensor verification remain outstanding and must not be described as done until the device is exercised end-to-end through `SerialCapture`.
+
+## D-018 — The bench serial format is the contract; the parser tolerates its superficial variants
+**Status:** Accepted.
+
+The format the original collector read (11 fields at 115200 baud) is the same
+field set and order as `app/sensors/contract.py`; the only observed difference
+is optional spaces after the commas. Rather than fork a second format, the
+contract is preserved and `parse_line` was made tolerant at the edges: a header
+printed with spaces is recognised as a header (compared against `FIELDS` after
+stripping), whitespace around data fields is stripped, and empty *float* fields
+are stored as null with a `missing:<field>` flag. Empty *integer* fields remain
+malformed because the contract has no null for `time_ms`/`ir`/`gsr_adc`. The
+original collector parsed every field with `float()` and wrote all-float
+columns, so integer fields also accept integral decimals (`40.0` → `40`) to keep
+old captures replayable; non-integral values remain malformed. The
+default serial port is a configurable value (`app.config.ESP32["port"]`, `COM6`)
+that the dashboard preselects but does not force, and the baud rate stays
+configurable. This keeps the contract stable and avoids inventing zeros.
+
+## D-019 — The dashboard is a live raw device readout
+**Status:** Accepted.
+
+The runnable Streamlit dashboard (`app/dashboard/app.py`) was reduced to a single
+purpose: show the raw ESP32-S3 stream exactly as received, with no on-screen
+inputs, questions, buttons, simulation, or analysis. It opens the configured port
+(`app.config.ESP32["port"]`, default `COM6`) at the configured baud rate and
+continuously displays a table of recent rows in contract order, with
+missing/non-finite values as blanks rather than zeros; port/baud can be
+overridden via the `MINDMITRA_PORT`/`MINDMITRA_BAUD` environment variables. The
+port is opened lazily and a read failure is reported and retried (no crash, no
+invented values). The UI-free closed-loop orchestration (`app/dashboard/service.py`)
+and the pluggable capture abstraction are unchanged and remain available through
+the Python API; the SQLite database and existing data are untouched. This
+supersedes the UI default described in D-016 (the capture abstraction itself is
+unchanged).
+
 ## Open implementation choices
 
 - Final API/CLI boundaries for a session orchestration loop.
@@ -84,3 +129,4 @@ The first dashboard is a local Streamlit app (`app/dashboard/app.py`) that reads
 - Per-student baseline update policy and minimum acceptable data quality.
 - The exact Phase C model choice and its offline evaluation protocol.
 - BLE and wearable power architecture after the laptop-first pipeline is stable.
+- Field trial of `SerialCapture` against a physical ESP32-S3 (port/baud, dropped-line handling, firmware version reporting).

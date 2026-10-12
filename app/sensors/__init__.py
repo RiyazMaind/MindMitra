@@ -11,6 +11,16 @@ Data sources and the normalized reading model.
 
 from app.sensors.models import SensorReading
 from app.sensors.simulator import SensorSimulator
+from app.sensors.simulated import simulate_raw_readings, to_raw_readings
+from app.sensors.capture import (
+    CaptureError,
+    CaptureResult,
+    CaptureSource,
+    SerialCapture,
+    SimulatorCapture,
+    capture_readings,
+    list_serial_ports,
+)
 from app.sensors.contract import CONTRACT_VERSION, FIELDS
 from app.sensors.parser import (
     ParseOutcome,
@@ -40,6 +50,16 @@ __all__ = [
     # simulator
     "SensorReading",
     "SensorSimulator",
+    "simulate_raw_readings",
+    "to_raw_readings",
+    # capture sources
+    "CaptureError",
+    "CaptureResult",
+    "CaptureSource",
+    "SerialCapture",
+    "SimulatorCapture",
+    "capture_readings",
+    "list_serial_ports",
     # contract + parser
     "CONTRACT_VERSION",
     "FIELDS",

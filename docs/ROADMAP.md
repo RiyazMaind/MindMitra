@@ -10,15 +10,18 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] ESP32 sees MAX30102 at `0x57`.
 - [x] Motion module responds at `0x68` and direct-register readings are available.
 - [x] Combined CSV stream includes MAX30102, BPM estimate, GSR ADC, and motion fields.
+- [x] Reference firmware emits the documented 11-field contract over USB serial (`firmware/esp32_s3_mindmitra/`).
 - [ ] Confirm exact motion-chip identity and validate scale factors (`WHO_AM_I` currently `0x70`).
 - [ ] Validate PPG heart-rate estimate against a reference/manual count.
 - [ ] Validate GSR electrical range and baseline stability.
+- [ ] Flash the firmware and confirm all sensors on the physical board.
 
 ## Phase 2 — Laptop communication
 - [x] Implement Python serial collector.
 - [x] Add host receive timestamp and session ID.
 - [x] Save raw CSV without losing malformed-line diagnostics.
 - [x] Add sample fixture and parser tests.
+- [x] Add a firmware-output fixture and integration tests exercising the real parser/collector (`tests/test_firmware_output.py`).
 
 **Exit criteria:** a repeatable 2–5 minute collection with known dropped-row count and reproducible file format. The pipeline exists in `app/sensors/`; the exit criteria still require a run against real hardware.
 
@@ -61,7 +64,11 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] SQLite schema with additive, versioned migrations.
 - [x] Session recommendation/response/feature-window logging.
 - [x] Seed the activity catalogue.
-- [x] Lightweight local dashboard (need selection, pre/post capture, recommendation, response analysis, personalization, history).
+- [x] Live raw-readings dashboard (`app/dashboard/app.py`): shows the device stream exactly as received, no on-screen inputs.
+- [x] UI-free closed-loop orchestration retained (`app/dashboard/service.py`).
+- [x] Pluggable capture sources (`app/sensors/capture.py`): simulator and real ESP32-S3 USB serial.
+- [ ] Verify `SerialCapture` against a physical ESP32-S3 end-to-end.
+- [ ] Optional: a guided closed-loop UI on top of the live view.
 - [ ] CSV export of session history.
 
 ## Phase 9 — Context features and wearable iteration

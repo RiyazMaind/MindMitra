@@ -232,3 +232,95 @@ class TestNonFiniteValues:
     def test_finite_row_has_no_quality_flags(self):
         r = parse_line(VALID_ROW).reading
         assert r.quality_flags == ()
+
+
+# ── Serial-format compatibility tests ────────────────────────────────
+
+
+class TestSerialFormatCompatibility:
+    """The parser accepts the real bench format, including minor spacing."""
+
+    SPACED_HEADER = (
+        "time_ms, ir, bpm, gsr_adc, ax, ay, az, gx, gy, gz, accel_magnitude"
+    )
+    SPACED_ROW = (
+        "32640, 118213, 69.4, 501, -0.40, -4.11, 9.24, 0.071, 0.143, -0.044, 10.13"
+    )
+
+    def test_spaced_header_is_recognised_as_header(self):
+        outcome = parse_line(self.SPACED_HEADER)
+        assert outcome.status == ParseStatus.HEADER
+
+    def test_header_with_trailing_whitespace_is_header(self):
+        assert parse_line("  " + self.SPACED_HEADER + "  \r\n").status == (
+            ParseStatus.HEADER
+        )
+
+    def test_spaced_data_row_parses_ok(self):
+        outcome = parse_line(self.SPACED_ROW)
+        assert outcome.status == ParseStatus.OK
+        r = outcome.reading
+        assert r.time_ms == 32640
+        assert r.ir == 118213
+        assert r.bpm == pytest.approx(69.4)
+        assert r.gsr_adc == 501
+        assert r.accel_magnitude == pytest.approx(10.13)
+
+    def test_empty_float_field_is_missing_not_zero(self):
+        outcome = parse_line(
+            "32640,118213,,501,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13"
+        )
+        assert outcome.status == ParseStatus.OK
+        r = outcome.reading
+        assert r.bpm is None
+        assert "missing:bpm" in r.quality_flags
+        assert r.ir == 118213  # other fields unaffected
+
+    def test_empty_integer_field_is_malformed(self):
+        # Integer fields (time_ms/ir/gsr_adc) have no null representation.
+        outcome = parse_line(
+            "32640,,69.4,501,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13"
+        )
+        assert outcome.status == ParseStatus.MALFORMED
+
+    def test_nan_row_never_becomes_zeros(self):
+        outcome = parse_line(
+            "160,118900,0,510,nan,nan,nan,nan,nan,nan,nan"
+        )
+        r = outcome.reading
+        assert r.ax is None
+        assert r.gy is None
+        assert r.accel_magnitude is None
+        assert r.ax != 0
+
+    # The original collector parsed every field with float(), so integer
+    # fields could arrive as decimals (e.g. "40.0").  Those rows must stay
+    # replayable.
+
+    OLD_STYLE_ROW = (
+        "40.0,118213.0,68.5,501.0,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13"
+    )
+
+    def test_old_script_float_integer_fields_are_accepted(self):
+        outcome = parse_line(self.OLD_STYLE_ROW)
+        assert outcome.status == ParseStatus.OK
+        r = outcome.reading
+        assert r.time_ms == 40
+        assert r.ir == 118213
+        assert r.gsr_adc == 501
+        assert isinstance(r.time_ms, int)
+        assert r.bpm == pytest.approx(68.5)
+
+    def test_non_integral_integer_field_is_malformed(self):
+        outcome = parse_line(
+            "40.5,118213.0,68.5,501.0,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13"
+        )
+        assert outcome.status == ParseStatus.MALFORMED
+
+    def test_old_script_header_matches_contract_header(self):
+        # The header the old collector wrote must equal the contract header.
+        old_header = (
+            "time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude"
+        )
+        assert parse_line(old_header).status == ParseStatus.HEADER
+        assert old_header == HEADER_ROW

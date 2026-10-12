@@ -175,3 +175,68 @@ def test_dashboard_package_is_ui_free():
 
     assert app.dashboard.DashboardService is DashboardService
     assert "streamlit" not in sys.modules
+
+
+# ── capture source injection ─────────────────────────────────────────
+
+VALID_LINE = "1000,118000,70,500,0,0,9.81,0,0,0,9.81"
+
+
+class _FakeSerial:
+    def __init__(self, lines):
+        self._lines = list(lines)
+        self.closed = False
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+    def close(self):
+        self.closed = True
+
+
+def _serial_source():
+    from app.sensors.capture import SerialCapture
+
+    return SerialCapture(
+        "COM_TEST",
+        sampling_rate_hz=10,
+        serial_factory=lambda **kw: _FakeSerial([VALID_LINE + "\n"] * 200),
+    )
+
+
+def test_start_session_uses_injected_serial_source(service, db):
+    started = _start(service, source=_serial_source(), window_seconds=1.0)
+    assert started.pre_capture.ok
+    assert started.pre_capture.device == "ESP32-S3"
+    assert started.source_label.startswith("ESP32 serial")
+    assert db.get_session(started.session_id)["device"] == "ESP32-S3"
+
+
+def test_finish_session_uses_injected_serial_source(service):
+    started = _start(service, source=_serial_source(), window_seconds=1.0)
+    completed = service.finish_session(
+        started,
+        source=_serial_source(),
+        window_seconds=1.0,
+        feedback=SubjectiveFeedback(helped=True, rating=0.5),
+    )
+    assert completed.post_capture.ok
+    assert completed.post_window.meta.n_total > 0
+
+
+def test_session_with_empty_source_raises_capture_error(service):
+    from app.sensors.capture import (
+        STATUS_EMPTY,
+        CaptureError,
+        CaptureResult,
+        CaptureSource,
+    )
+
+    class EmptySource(CaptureSource):
+        label = "empty"
+
+        def capture(self, *, session_id, window_seconds, **kwargs):
+            return CaptureResult(status=STATUS_EMPTY, source_label=self.label)
+
+    with pytest.raises(CaptureError):
+        _start(service, source=EmptySource())

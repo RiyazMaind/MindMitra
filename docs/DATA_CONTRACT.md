@@ -38,6 +38,94 @@ time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
 - Ignore startup/debug text that is not a valid data row, but count and log skipped lines.
 - Validate exactly 11 fields for the current firmware version.
 - Reject non-finite values for fields expected to be numeric, or store them as null with a quality flag.
+- Store empty *float* fields as null with a `missing:<field>` quality flag; never substitute zero. Empty *integer* fields (`time_ms`, `ir`, `gsr_adc`) have no null representation, so a row with one is malformed.
 - Preserve raw input and parser errors for troubleshooting.
 - Add `session_id`, `received_at_utc` (or an explicitly documented local timestamp), firmware version, and device configuration in the host-side record.
 - Version the contract before changing field order or meaning.
+
+## Format compatibility
+
+The bench format that the original collector read is the same 11 fields in the
+same order, at 115200 baud. Field order and names therefore did **not** change;
+the parser was made tolerant of the only superficial difference seen in practice
+(spaces after commas). Concretely:
+
+- A header printed as `time_ms, ir, bpm, ...` is recognised as a header (not a
+  malformed row); `parse_line` compares the stripped field names to `FIELDS`.
+- Whitespace around data fields is stripped, so `40, 118213, 68.5, ...` parses.
+- Integer fields accept integral decimals: the original collector parsed every
+  field with `float()`, so its saved CSVs (and any firmware that printed
+  `time_ms`/`ir`/`gsr_adc` as `40.0`) stay replayable. A non-integral value
+  (`40.5`) is still malformed.
+- `nan`/`inf` float fields become null with a `non_finite:*` flag, and empty
+  float fields become null with a `missing:*` flag. Zeros are never invented.
+
+These are parser-level guarantees, covered by
+`tests/test_sensor_parser.py::TestSerialFormatCompatibility` and
+`tests/test_firmware_output.py`. They are **not** evidence that the current
+firmware has been run on physical hardware — see the verification note below.
+
+## Consumers in the app
+
+The device stream is parsed by `app.sensors.parser.parse_line` and consumed
+directly by `SerialCapture` (`app/sensors/capture.py`) and the ingest CLI
+(`app.sensors.ingest`). Both apply the same validation and stamp `session_id`,
+`received_at_utc`, firmware version, and device. The dashboard's simulator path
+maps synthetic signals onto this exact contract via `app.sensors.simulated`, so
+the quality/feature layers are identical for simulator and real hardware.
+Capture never substitutes zeros for missing/invalid readings — they are dropped
+and counted, or stored as null with a quality flag.
+
+## Firmware (ESP32-S3)
+
+Reference firmware lives in `firmware/esp32_s3_mindmitra/` (Arduino IDE /
+PlatformIO). It streams the 11-field row above at **115200 baud**, ~25 Hz,
+with `time_ms = millis()` and these units:
+
+- `ir`: genuine MAX30102 FIFO IR count (18-bit).
+- `bpm`: an **unvalidated** heuristic estimate; `0` when no plausible beat.
+- `gsr_adc`: raw 12-bit ADC count (0–4095); **not** calibrated conductance.
+- `ax..az` (m/s²) and `gx..gz` (rad/s): MPU6050-compatible registers with
+  **provisional** scales (`WHO_AM_I = 0x70`; identity/scale unconfirmed).
+- `accel_magnitude`: `sqrt(ax²+ay²+az²)`.
+
+### Diagnostics protocol
+
+Non-data lines are **always `#`-prefixed** (e.g. `# warn ...`,
+`# sensor max30102=FAIL`). The parser treats any `#` line as `SKIPPED`, so
+diagnostics share the data port without corrupting the protocol. The firmware
+never prints bare debug text. The ESP32 bootloader's own comma-free boot text is
+also skipped.
+
+### Missing sensors
+
+- The integer fields `ir` and `gsr_adc` have no null representation in this
+  contract version, so the firmware emits **no data rows** while the MAX30102 is
+  unavailable (it retries and resumes). A disconnected GSR reads as an ADC rail
+  and is flagged host-side.
+- A failed motion sensor is reported, and its float fields are emitted as
+  `nan` (stored as null with a `non_finite:*` quality flag) — never as zeros.
+
+Contract version: `esp32-11field-v1` (see `app/sensors/contract.py`). Any change
+to field order or meaning must bump this version.
+
+## Serial port configuration
+
+The default serial port is a configuration value (`app.config.ESP32["port"]`,
+currently `COM6`, the bench port known to work with the reference firmware) used
+by the ingest CLI and as the dashboard's manual-entry fallback. It is only a
+default: the dashboard still lists detected ports and accepts a manually typed
+port, and the baud rate is configurable (default `115200`).
+
+## Parser verification vs hardware verification
+
+Keep these separate when reporting status:
+
+- **Parser / pipeline (software, verified in this repo):** header, `#`
+  diagnostics, malformed/short rows, and `nan`/missing values are handled by
+  `parse_line`, `SerialCapture`, and the collector, and covered by automated
+  tests using representative firmware lines.
+- **Hardware (not verified here):** flashing the ESP32-S3, confirming the three
+  sensors initialise, and consuming a live stream through `SerialCapture` on the
+  real port. Do not describe the firmware as working on hardware until that has
+  been done and the captured output inspected.

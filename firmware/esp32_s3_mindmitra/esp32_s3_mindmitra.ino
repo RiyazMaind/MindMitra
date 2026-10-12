@@ -1,0 +1,227 @@
+/*
+ * MindMitra ESP32-S3 firmware
+ * ============================
+ *
+ * Streams one combined CSV record per sample over USB serial at 115200
+ * baud, in the exact 11-field order defined by docs/DATA_CONTRACT.md and
+ * app/sensors/contract.py:
+ *
+ *   time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+ *
+ * Design rules:
+ *   - Only genuine sensor values are emitted.  Missing motion data is
+ *     emitted as `nan` (the host stores it as null with a quality flag),
+ *     never as zeros.
+ *   - The two integer fields (ir, gsr_adc) have no null representation in
+ *     the current contract, so data rows are only emitted while the
+ *     MAX30102 is available.  GSR is a plain ADC pin and is always
+ *     readable; rail values are flagged by the host quality layer.
+ *   - Every non-data line is prefixed with '#', which the host parser
+ *     treats as a skipped/diagnostic line.  No bare debug text is printed
+ *     that could be mistaken for a data row.
+ *   - Sensors are initialised and reported independently; failed sensors
+ *     are retried and are never faked.
+ *
+ * Build/flash/wiring: see firmware/esp32_s3_mindmitra/README.md.
+ * UNVALIDATED: bpm is a heuristic estimate, and GSR/motion units are not
+ * calibrated.  Physical hardware testing is still required.
+ */
+
+#include <math.h>
+#include <string.h>
+
+#include <Wire.h>
+
+#include "config.h"
+#include "diagnostics.h"
+#include "max30102_sensor.h"
+#include "mpu6050_sensor.h"
+#include "gsr_sensor.h"
+#include "bpm_estimator.h"
+
+namespace {
+
+Max30102Sensor g_ppg;
+Mpu6050Sensor g_motion;
+GsrSensor g_gsr;
+BpmEstimator g_bpm;
+
+uint32_t g_next_sample_ms = 0;
+uint32_t g_next_retry_ms = 0;
+uint32_t g_next_diag_ms = 0;
+bool g_streaming = false;
+bool g_header_sent = false;
+
+// Diagnostics counters (printed as '#'-prefixed, parser-skipped lines).
+uint32_t g_loop_count = 0;
+uint32_t g_rows_emitted = 0;
+uint32_t g_next_hb_ms = 0;
+uint32_t g_hb_loops = 0;
+uint32_t g_hb_rows = 0;
+
+// Format a float for the CSV, using the literal `nan` for non-finite
+// values so the host parser can store them as null + quality flag.
+void fmt_float(char* out, size_t n, float value, uint8_t digits) {
+  if (isnan(value) || isinf(value)) {
+    strncpy(out, "nan", n);
+    if (n > 0) {
+      out[n - 1] = '\0';
+    }
+    return;
+  }
+  dtostrf(value, 0, digits, out);
+}
+
+void emit_identity() {
+  Serial.printf("# firmware=%s contract=%s device=%s baud=%u sample_hz=%u\n",
+                MINDMITRA_FIRMWARE_VERSION, MINDMITRA_CONTRACT_VERSION,
+                MINDMITRA_DEVICE_NAME, (unsigned)SERIAL_BAUD,
+                (unsigned)SAMPLE_RATE_HZ);
+}
+
+void emit_sensor_status() {
+  Serial.printf("# sensor max30102=%s mpu6050=%s whoami=0x%02X gsr=ok\n",
+                g_ppg.status(), g_motion.status(),
+                (unsigned)g_motion.whoAmI());
+}
+
+// The contract cannot express a missing integer field, so the PPG must be
+// available before any data row is emitted.
+bool required_ready() {
+  return g_ppg.present();
+}
+
+void retry_failed_sensors() {
+  if (!g_ppg.present()) {
+    mm_diag::warn("retrying max30102 init");
+    if (g_ppg.begin()) {
+      mm_diag::info("max30102 recovered");
+      emit_sensor_status();
+    }
+  }
+  if (!g_motion.present()) {
+    mm_diag::warn("retrying mpu6050 init");
+    if (g_motion.begin()) {
+      mm_diag::info("mpu6050 recovered");
+      emit_sensor_status();
+    }
+  }
+}
+
+void emit_sample(uint32_t now) {
+  uint32_t ir = 0;
+  if (!g_ppg.readIr(ir)) {
+    // FIFO empty this tick: skip the row rather than invent a value.
+    return;
+  }
+
+  const int gsr_adc = g_gsr.read();
+
+  float ax = NAN, ay = NAN, az = NAN;
+  float gx = NAN, gy = NAN, gz = NAN;
+  float magnitude = NAN;
+  // On failure the floats stay NAN and are emitted as `nan`.
+  g_motion.read(ax, ay, az, gx, gy, gz, magnitude);
+
+  const float bpm = g_bpm.update(ir, now);
+
+  if (!g_header_sent) {
+    Serial.println(F(MINDMITRA_CSV_HEADER));
+    g_header_sent = true;
+  }
+
+  char bpm_s[16], ax_s[16], ay_s[16], az_s[16];
+  char gx_s[16], gy_s[16], gz_s[16], mag_s[16];
+  fmt_float(bpm_s, sizeof(bpm_s), bpm, 1);
+  fmt_float(ax_s, sizeof(ax_s), ax, 3);
+  fmt_float(ay_s, sizeof(ay_s), ay, 3);
+  fmt_float(az_s, sizeof(az_s), az, 3);
+  fmt_float(gx_s, sizeof(gx_s), gx, 3);
+  fmt_float(gy_s, sizeof(gy_s), gy, 3);
+  fmt_float(gz_s, sizeof(gz_s), gz, 3);
+  fmt_float(mag_s, sizeof(mag_s), magnitude, 3);
+
+  char row[192];
+  snprintf(row, sizeof(row), "%lu,%lu,%s,%d,%s,%s,%s,%s,%s,%s,%s",
+           (unsigned long)now, (unsigned long)ir, bpm_s, gsr_adc,
+           ax_s, ay_s, az_s, gx_s, gy_s, gz_s, mag_s);
+  Serial.println(row);
+  ++g_rows_emitted;
+}
+
+}  // namespace
+
+void setup() {
+  Serial.begin(SERIAL_BAUD);
+  delay(300);  // let USB CDC enumerate before the first diagnostics
+
+  mm_diag::info("boot");
+  emit_identity();
+
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, I2C_CLOCK_HZ);
+  g_gsr.begin();
+
+  const bool ppg_ok = g_ppg.begin();
+  const bool motion_ok = g_motion.begin();
+  emit_sensor_status();
+
+  if (!ppg_ok) {
+    mm_diag::error("max30102 init failed: no data rows until it recovers");
+  }
+  if (!motion_ok) {
+    mm_diag::warn("mpu6050 init failed: motion fields will be nan");
+  }
+
+  const uint32_t now = millis();
+  g_next_sample_ms = now;
+  g_next_retry_ms = now + SENSOR_RETRY_INTERVAL_MS;
+  g_next_diag_ms = now + DIAGNOSTIC_INTERVAL_MS;
+  g_next_hb_ms = now + 1000;
+}
+
+void loop() {
+  const uint32_t now = millis();
+  ++g_loop_count;
+
+  if ((int32_t)(now - g_next_hb_ms) >= 0) {
+    g_next_hb_ms = now + 1000;
+    const uint32_t dloops = g_loop_count - g_hb_loops;
+    g_hb_loops = g_loop_count;
+    const uint32_t drows = g_rows_emitted - g_hb_rows;
+    g_hb_rows = g_rows_emitted;
+    Serial.printf("# hb loops/s=%lu rows/s=%lu avail=%d streaming=%d\n",
+                  (unsigned long)dloops, (unsigned long)drows,
+                  g_ppg.available(), g_streaming ? 1 : 0);
+  }
+
+  if ((int32_t)(now - g_next_retry_ms) >= 0) {
+    g_next_retry_ms = now + SENSOR_RETRY_INTERVAL_MS;
+    retry_failed_sensors();
+  }
+
+  if (required_ready()) {
+    if (!g_streaming) {
+      g_streaming = true;
+      g_header_sent = false;  // header precedes the next data row
+      mm_diag::info("streaming started");
+      g_next_sample_ms = now;
+    }
+    if ((int32_t)(now - g_next_sample_ms) >= 0) {
+      g_next_sample_ms += SAMPLE_INTERVAL_MS;
+      if ((int32_t)(now - g_next_sample_ms) >= 0) {
+        g_next_sample_ms = now + SAMPLE_INTERVAL_MS;  // catch up
+      }
+      emit_sample(now);
+    }
+  } else {
+    if (g_streaming) {
+      g_streaming = false;
+      g_header_sent = false;
+      mm_diag::warn("streaming paused: max30102 unavailable");
+    }
+    if ((int32_t)(now - g_next_diag_ms) >= 0) {
+      g_next_diag_ms = now + DIAGNOSTIC_INTERVAL_MS;
+      mm_diag::warn("waiting for required sensors");
+    }
+  }
+}

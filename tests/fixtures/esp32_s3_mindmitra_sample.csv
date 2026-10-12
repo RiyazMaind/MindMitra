@@ -1,0 +1,17 @@
+# MindMitra ESP32-S3 firmware output - representative sample fixture.
+# Synthetic: mirrors the exact format esp32_s3_mindmitra emits. Replace with
+# a real capture once the device has been flashed and tested (see
+# firmware/esp32_s3_mindmitra/README.md, "Capture a real sample").
+# firmware=esp32-s3-mindmitra-0.1.0
+# contract=esp32-11field-v1
+# sensor max30102=ok mpu6050=ok whoami=0x70 gsr=ok
+time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+40,118213,68.5,501,-0.400,-4.110,9.240,0.071,0.143,-0.044,10.130
+80,118450,68.9,505,-0.380,-4.090,9.210,0.070,0.140,-0.045,10.100
+120,118700,0,509,-0.410,-4.150,9.300,0.072,0.145,-0.043,10.200
+# warn mpu6050 not responding; motion fields set to nan
+160,118900,0,510,nan,nan,nan,nan,nan,nan,nan
+200,119000,69.4,512,-0.420,-4.200,9.350,0.075,0.150,-0.040,10.250
+# warn max30102 fifo overflow; reinitializing
+240,119120,bad,514,-0.430,-4.220,9.360,0.076,0.151,-0.041,10.280
+240,119

@@ -4,6 +4,7 @@ Tests for the ingestion CLI entry point.
 
 import os
 
+from app.config import ESP32
 from app.sensors.ingest import build_arg_parser, run_ingestion
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "esp32_sample.csv")
@@ -15,6 +16,11 @@ class TestCliParser:
         assert args.source == "serial"
         assert args.baud == 115200
         assert args.output_dir == "data/raw"
+
+    def test_default_port_is_configurable_from_config(self):
+        args = build_arg_parser().parse_args([])
+        assert args.port == ESP32["port"]
+        assert args.port == "COM6"
 
     def test_file_options(self):
         args = build_arg_parser().parse_args(
