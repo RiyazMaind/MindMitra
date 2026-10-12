@@ -69,7 +69,7 @@ Both I²C sensors share one bus. Defaults in `config.h`:
 
 | Signal | Default pin | Notes |
 |---|---|---|
-| MAX30102 `SDA` / `SCL` | GPIO8 / GPIO9 | shared I²C bus, 400 kHz |
+| MAX30102 `SDA` / `SCL` | GPIO8 / GPIO9 | shared I²C bus, 100 kHz |
 | MPU6050 `SDA` / `SCL` | GPIO8 / GPIO9 | shared bus; `AD0`→GND ⇒ address `0x68` |
 | GSR `AO` (analog out) | GPIO4 | **ADC1** input (see below) |
 | MAX30102 / MPU6050 `VCC` | 3.3 V | check each breakout's regulator/voltage |
@@ -131,6 +131,20 @@ SparkFun library.
   rows** are emitted (the contract has no null for the integer `ir`
   field). The firmware retries every 5 s and resumes streaming when the
   PPG recovers.
+- **MAX30102 stalled:** if the sensor keeps answering on I²C but stops
+  producing samples — an empty FIFO (e.g. it loses its register
+  configuration and the LED goes dark) **or** a run of short reads that
+  never decode a whole sample — `readIr()` marks the sensor unavailable
+  after `MAX30102_STALL_LIMIT` consecutive no-progress polls (≈1 s), so the
+  same 5 s retry re-initialises it. A stall is reported by a
+  `# max30102 regs …` line that is printed at boot, on every retry, after a
+  recovery, and **once a second while a stall is in progress** (so it shows
+  up without waiting for the retry). It carries mode / FIFO config / LED
+  amplitudes / pointers / overflow, the interrupt status
+  (`int1`, `int2` — `int2` bit 0 is `PWR_RDY`, set after a brownout reset),
+  and `i2c_err` / `lost` / `reinits` counters, so a lost-configuration
+  stall (LEDs `0x00`, `int2` PWR_RDY) can be told apart from a dead bus
+  (`i2c_err` climbing).
 - **Motion sensor unavailable:** reported; the six motion fields (and
   `accel_magnitude`) are emitted as `nan`, which the host stores as null
   with a `non_finite:*` quality flag. **Zeros are never substituted.**

@@ -43,7 +43,7 @@ import streamlit as st
 
 from app.config import ESP32, PROJECT_NAME, VERSION
 from app.sensors.contract import FIELDS
-from app.sensors.parser import ParseStatus, parse_line
+from app.sensors.parser import ParseStatus, describe_line, parse_line
 from app.sensors.sources import SerialSource
 
 _MAX_ROWS = 200
@@ -99,6 +99,7 @@ class _LiveReader:
         self._last_line_at: float | None = None
         self._opened_at: float | None = None
         self._recent: deque = deque(maxlen=4096)
+        self._rejected: deque = deque(maxlen=20)
         self._reconnects = 0
         self._thread = threading.Thread(target=self._run, name="mindmitra-live", daemon=True)
         self._stop = threading.Event()
@@ -121,6 +122,7 @@ class _LiveReader:
                 "heartbeat": self._heartbeat,
                 "timeouts": self._timeouts,
                 "reconnects": self._reconnects,
+                "rejected": list(self._rejected),
                 "rate": recent / _RATE_WINDOW_SECONDS,
                 "last_line_ago": (
                     None if self._last_line_at is None else now - self._last_line_at
@@ -149,8 +151,10 @@ class _LiveReader:
                 self._counts["rows"] += 1
             elif outcome.status == ParseStatus.WRONG_FIELD_COUNT:
                 self._counts["wrong"] += 1
+                self._rejected.append(describe_line(outcome.raw_line))
             elif outcome.status == ParseStatus.MALFORMED:
                 self._counts["malformed"] += 1
+                self._rejected.append(describe_line(outcome.raw_line))
             elif outcome.status == ParseStatus.SKIPPED:
                 self._counts["skipped"] += 1
 
@@ -237,6 +241,15 @@ def _render(reader: _LiveReader) -> None:
         f"wrong fields: {counts['wrong']} | reads: {snap['heartbeat']} | "
         f"timeouts: {snap['timeouts']}"
     )
+
+    # Temporary diagnostic: show the raw bytes of rejected lines with the
+    # number of fields the parser detected, so a mis-formatted stream (or a
+    # baud/port mismatch) can be identified from the exact input.
+    if snap["rejected"]:
+        with st.expander(
+            f"Rejected lines (diagnostic, last {len(snap['rejected'])})"
+        ):
+            st.code("\n".join(snap["rejected"]), language="text")
 
     st.markdown(_markdown_table(snap["rows"]))
 

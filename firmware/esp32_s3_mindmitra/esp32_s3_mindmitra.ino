@@ -58,6 +58,8 @@ uint32_t g_rows_emitted = 0;
 uint32_t g_next_hb_ms = 0;
 uint32_t g_hb_loops = 0;
 uint32_t g_hb_rows = 0;
+uint32_t g_ppg_reinits = 0;      // successful MAX30102 re-inits since boot
+uint32_t g_next_reg_dump_ms = 0; // throttle for the while-stalled register dump
 
 // Format a float for the CSV, using the literal `nan` for non-finite
 // values so the host parser can store them as null + quality flag.
@@ -85,6 +87,26 @@ void emit_sensor_status() {
                 (unsigned)g_motion.whoAmI());
 }
 
+// Dump the MAX30102 config/FIFO/interrupt registers.  Called at boot, on
+// every retry, after a recovery, and once a second while a stall is in
+// progress.  mode=0x03/red,ir>0 is a healthy Red+IR config; mode=0x00 with
+// red=ir=0 means the sensor lost its configuration (LED dark).  int2 bit0
+// (PWR_RDY) set confirms the sensor reset itself (brownout); i2c_err shows
+// whether the bus itself is failing.
+void emit_ppg_registers() {
+  Max30102Registers r;
+  g_ppg.readRegisters(r);
+  Serial.printf(
+      "# max30102 regs mode=0x%02X fifocfg=0x%02X red=0x%02X ir=0x%02X "
+      "wr=%u rd=%u ovf=%u int1=0x%02X int2=0x%02X i2c_err=%lu lost=%lu "
+      "reinits=%lu\n",
+      (unsigned)r.mode_config, (unsigned)r.fifo_config, (unsigned)r.led1_amp,
+      (unsigned)r.led2_amp, (unsigned)r.fifo_wr_ptr, (unsigned)r.fifo_rd_ptr,
+      (unsigned)r.ovf_counter, (unsigned)r.int_status1, (unsigned)r.int_status2,
+      (unsigned long)g_ppg.i2cErrors(), (unsigned long)g_ppg.lostSamples(),
+      (unsigned long)g_ppg_reinits);
+}
+
 // The contract cannot express a missing integer field, so the PPG must be
 // available before any data row is emitted.
 bool required_ready() {
@@ -94,8 +116,11 @@ bool required_ready() {
 void retry_failed_sensors() {
   if (!g_ppg.present()) {
     mm_diag::warn("retrying max30102 init");
+    emit_ppg_registers();  // failed state: confirms whether the LED config was lost
     if (g_ppg.begin()) {
+      ++g_ppg_reinits;
       mm_diag::info("max30102 recovered");
+      emit_ppg_registers();  // restored state after softReset + setup()
       emit_sensor_status();
     }
   }
@@ -172,6 +197,7 @@ void setup() {
   const bool ppg_ok = g_ppg.begin();
   const bool motion_ok = g_motion.begin();
   emit_sensor_status();
+  emit_ppg_registers();  // boot baseline to compare against after a stall
 
   if (!ppg_ok) {
     mm_diag::error("max30102 init failed: no data rows until it recovers");
@@ -185,6 +211,7 @@ void setup() {
   g_next_retry_ms = now + SENSOR_RETRY_INTERVAL_MS;
   g_next_diag_ms = now + DIAGNOSTIC_INTERVAL_MS;
   g_next_hb_ms = now + 1000;
+  g_next_reg_dump_ms = now + DIAGNOSTIC_INTERVAL_MS;
 }
 
 void loop() {
@@ -201,6 +228,16 @@ void loop() {
                   (unsigned long)dloops, (unsigned long)drows,
                   g_ppg.available(), (double)g_bpm.amplitude(),
                   (unsigned long)g_bpm.beats(), g_streaming ? 1 : 0);
+  }
+
+  // While the PPG is nominally present but the most recent poll found the
+  // FIFO empty, dump its registers once a second.  This makes a stall visible
+  // immediately instead of waiting up to SENSOR_RETRY_INTERVAL_MS for the
+  // re-init path (and it is silent when the sensor is healthily streaming).
+  if (g_ppg.present() && g_ppg.available() == 0 &&
+      (int32_t)(now - g_next_reg_dump_ms) >= 0) {
+    g_next_reg_dump_ms = now + DIAGNOSTIC_INTERVAL_MS;
+    emit_ppg_registers();
   }
 
   if ((int32_t)(now - g_next_retry_ms) >= 0) {

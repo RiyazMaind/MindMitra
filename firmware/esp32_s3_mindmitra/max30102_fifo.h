@@ -39,6 +39,14 @@ static constexpr uint32_t kSampleMask = 0x3FFFFUL;
 static constexpr int kBytesPerSample = 6;
 static constexpr int kIrByteOffset = 3;
 
+// FIFO_DATA is drained with I2C burst reads.  The ESP32 Arduino Wire RX
+// buffer defaults to 128 bytes (I2C_BUFFER_LENGTH), so a single transaction
+// must never request more than that.  120 bytes = 20 whole samples leaves a
+// safety margin and keeps every transaction a whole number of samples; a
+// deeper backlog (up to 31 samples) is drained with a second burst.
+static constexpr int kMaxBurstBytes = 120;
+static constexpr int kMaxBurstSamples = kMaxBurstBytes / kBytesPerSample;
+
 // Mask a raw pointer/overflow register value down to its 5 valid bits.
 constexpr uint8_t pointer(uint8_t raw) { return (uint8_t)(raw & kPointerMask); }
 
@@ -70,6 +78,25 @@ constexpr uint32_t accumulateOverflow(uint32_t total, uint8_t overflow_raw) {
   return total + (uint32_t)pointer(overflow_raw);
 }
 
+// Whole samples contained in `bytes` clocked-out bytes.  Any trailing partial
+// sample is ignored: it was not fully read, so the sensor's read pointer has
+// not advanced past it and the next transaction re-reads it from the start.
+constexpr int completeSamples(int bytes) {
+  return bytes > 0 ? bytes / kBytesPerSample : 0;
+}
+
+// Bytes to request when `remaining_samples` are still unread: capped at the
+// per-transaction burst limit and always a whole number of samples.
+constexpr int burstBytes(int remaining_samples) {
+  if (remaining_samples <= 0) {
+    return 0;
+  }
+  const int samples = remaining_samples < kMaxBurstSamples
+                          ? remaining_samples
+                          : kMaxBurstSamples;
+  return samples * kBytesPerSample;
+}
+
 }  // namespace mm_fifo
 
 // Compile-time guards: these fail the ESP32 build if the arithmetic or the
@@ -85,3 +112,16 @@ static_assert(mm_fifo::decode18((uint8_t)0x03, (uint8_t)0xFF, (uint8_t)0xFF) ==
 static_assert(mm_fifo::decode18((uint8_t)0x04, (uint8_t)0x00, (uint8_t)0x00) ==
                   0x00000,
               "unused MSBs masked off");
+static_assert(mm_fifo::kMaxBurstBytes <= 128, "burst must fit the Wire RX buffer");
+static_assert(mm_fifo::kMaxBurstBytes % mm_fifo::kBytesPerSample == 0,
+              "burst must be a whole number of samples");
+static_assert(mm_fifo::burstBytes(0) == 0, "nothing to drain");
+static_assert(mm_fifo::burstBytes(4) == 24, "one burst for a shallow backlog");
+static_assert(mm_fifo::burstBytes(31) == mm_fifo::kMaxBurstBytes,
+              "deep backlog capped at the burst limit");
+static_assert(mm_fifo::completeSamples(5) == 0, "partial sample is not complete");
+static_assert(mm_fifo::completeSamples(6) == 1, "one whole sample");
+static_assert(mm_fifo::completeSamples(11) == 1, "trailing partial ignored");
+static_assert(mm_fifo::completeSamples(mm_fifo::kMaxBurstBytes) ==
+                  mm_fifo::kMaxBurstSamples,
+              "burst holds kMaxBurstSamples whole samples");

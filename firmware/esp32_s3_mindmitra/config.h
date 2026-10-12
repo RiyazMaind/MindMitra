@@ -38,7 +38,9 @@
 // your board.  Both sensors share one bus.
 #define I2C_SDA_PIN 8
 #define I2C_SCL_PIN 9
-#define I2C_CLOCK_HZ 400000UL
+// 100 kHz standard-mode: matches the verified standalone MAX30102 sketch.
+// 400 kHz produced intermittent FIFO read failures on this bench wiring.
+#define I2C_CLOCK_HZ 100000UL
 
 // ── GSR / EDA analog input ────────────────────────────────────────────
 // Must be an ADC1-capable pin (see header comment).  Raw 12-bit counts
@@ -61,12 +63,24 @@
 // the identifier stays in one place and does not clash with the library.
 #define MAX30102_I2C_ADDR 0x57
 #define MAX30102_LED_BRIGHTNESS 0x1F  // 0-255, keep modest for power/heat
-#define MAX30102_SAMPLE_AVERAGE 1     // 1,2,4,8,16,32 (host averages samples drained per tick)
+#define MAX30102_SAMPLE_AVERAGE 1     // 1,2,4,8,16,32 (firmware decimates to SAMPLE_RATE_HZ)
 #define MAX30102_LED_MODE 2           // 2 = Red + IR (no green on 30102)
 #define MAX30102_SAMPLE_RATE 100      // effective FIFO rate (Hz)
 #define MAX30102_PULSE_WIDTH 411      // 69,118,215,411 (us)
 #define MAX30102_ADC_RANGE 4096       // 2048,4096,8192,16384 (nA full scale)
 #define MAX30102_FIFO_DRAIN_MAX 16    // cap samples drained per output tick
+// Consecutive wholly-failed FIFO reads before the sensor is treated as gone
+// and re-initialised by the retry logic.  A single transient bus glitch must
+// NOT disable the sensor, so this is deliberately > 1.
+#define MAX30102_READ_ERROR_LIMIT 5
+// Consecutive output polls that find the FIFO empty before the sensor is
+// treated as stalled and re-initialised.  The FIFO fills at
+// MAX30102_SAMPLE_RATE (100 Hz) while rows are emitted at SAMPLE_RATE_HZ
+// (25 Hz), so a healthy sensor ALWAYS has ~4 fresh samples per poll and an
+// empty poll means it has stopped sampling (e.g. it lost its register
+// configuration and the LED went dark).  ~1 s at 25 Hz tolerates the FIFO
+// refilling right after begin() without masking a real stall.
+#define MAX30102_STALL_LIMIT SAMPLE_RATE_HZ
 
 // ── MPU6050 / MPU6500-compatible motion sensor ────────────────────────
 // The bench module reports WHO_AM_I = 0x70 (MPU6500/9250 family), not the

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import pytest
 
 from app.sensors.contract import CONTRACT_VERSION, FIELDS
-from app.sensors.parser import ParseStatus, parse_line
+from app.sensors.parser import ParseStatus, describe_line, parse_line
 
 
 VALID_ROW = "32640,118213,69.4,501,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13"
@@ -324,3 +324,40 @@ class TestSerialFormatCompatibility:
         )
         assert parse_line(old_header).status == ParseStatus.HEADER
         assert old_header == HEADER_ROW
+
+
+# ── Raw-line diagnostic tests ────────────────────────────────────────
+
+
+class TestDescribeLine:
+    """``describe_line`` shows the raw line and the detected field count."""
+
+    def test_valid_row_reports_eleven_fields(self):
+        message = describe_line(VALID_ROW)
+        assert message.startswith("ok (detected 11 fields)")
+        assert VALID_ROW in message
+
+    def test_hash_diagnostic_line_is_reported_as_skipped(self):
+        heartbeat = (
+            "# hb loops/s=25 rows/s=25 avail=4 amp=1.0 beats=2 streaming=1"
+        )
+        message = describe_line(heartbeat)
+        assert message.startswith("skipped")
+        assert heartbeat in message
+
+    def test_twelve_field_line_reports_detected_count(self):
+        row = VALID_ROW + ",0"
+        message = describe_line(row)
+        assert "wrong_field_count" in message
+        assert "detected 12 fields" in message
+        assert row in message
+
+    def test_ten_field_line_reports_detected_count(self):
+        row = ",".join(VALID_ROW.split(",")[:-1])
+        message = describe_line(row)
+        assert "wrong_field_count" in message
+        assert "detected 10 fields" in message
+        assert row in message
+
+    def test_trailing_carriage_return_is_not_part_of_the_row(self):
+        assert "\r" not in describe_line(VALID_ROW + "\r\n")

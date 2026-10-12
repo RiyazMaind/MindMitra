@@ -247,3 +247,28 @@ def parse_line(
         raw_line=raw_line,
     )
     return ParseOutcome(status=ParseStatus.OK, raw_line=raw_line, reading=reading)
+
+
+def describe_line(line: str) -> str:
+    """Describe a raw serial line and how :func:`parse_line` classified it.
+
+    Temporary diagnostic aid for the live dashboard.  It reports the parser's
+    verdict together with the number of comma-separated fields actually
+    detected and the raw line itself, so a stream that is being rejected in
+    bulk (e.g. every line counted as ``WRONG_FIELD_COUNT``) can be inspected
+    without weakening validation or changing the firmware contract::
+
+        ok (detected 11 fields): '40,118213,69.4,501,...'
+        wrong_field_count (detected 12 fields): '...'
+
+    This exists purely to make the *raw* input visible while diagnosing the
+    serial link; it never alters parsing.
+    """
+    outcome = parse_line(line)
+    body = line.rstrip("\r\n")
+    stripped = body.strip()
+    detected = 0 if stripped == "" else len(stripped.split(","))
+    detail = f"{outcome.status.value} (detected {detected} fields)"
+    if outcome.error:
+        detail += f": {outcome.error}"
+    return f"{detail}: {body!r}"
