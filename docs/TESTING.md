@@ -1,23 +1,25 @@
 # Testing and Evaluation Plan
 
+`pytest tests/ -v` is the verification command. The repository has no lint/type-check configuration; do not claim lint/type checks were run.
+
 ## Test layers
 
 ### Unit tests
 - CSV parser: valid rows, wrong field count, malformed numbers, NaN/Inf, startup text.
 - Range and quality checks: missing values, ADC rails, stale samples, invalid BPM.
-- Feature calculations: known synthetic windows and edge cases.
-- Baseline calculation: accepted/rejected windows and insufficient data.
-- State rules: low-quality input must return `INSUFFICIENT_DATA`.
-- Recommendation scoring: time fit, context fit, history unavailable, safety exclusion.
-- Response score: deterministic examples and versioned calculation.
+- Feature calculations: known synthetic windows, edge cases, zero-vs-unavailable.
+- Activity catalogue: configurable needs/categories, filtering, duration fit, validation.
+- Recommendation (Phase A): need/time/preference filters, deterministic output, fallback, versioned method/reason.
+- Response analysis: subjective scoring, signed physiological deltas, movement/quality gating, window immutability.
+- Personalization (Phase B): minimum-observation gate, shrink-to-prior, reliable-physiology-only counting, missing-feedback handling, per-need separation.
+- Database: schema creation, idempotent additive migrations that preserve data, session/recommendation/response logging, profile reload.
 
 ### Integration tests
-- Serial stream → parser → raw storage.
-- Stored readings → feature windows.
-- Feature windows → baseline/state output.
-- State/context/history → recommendation.
-- Activity completion → post-window → response record.
-- CSV export can be re-imported with documented units.
+- Serial/file stream → parser → raw CSV storage.
+- Raw CSV → quality checks → feature windows (raw file unchanged).
+- Stored feature windows → response analysis → response record.
+- Response record → personalization update → adjusted recommendation.
+- CSV/report export can be re-imported with documented units.
 
 ### Hardware tests
 - I²C scan and sensor availability.
@@ -35,15 +37,15 @@
 - PPG beat-detection coverage and error against a reference where available.
 - Percentage of GSR samples at ADC rails; within-session variability.
 - Motion sanity-check error and artifact-flag rate.
-- Percentage of windows accepted for analysis.
+- Percentage of pre/post windows accepted as comparable.
 - Activity acceptance/completion rate.
-- Response score distribution by activity and individual, with sample counts.
-- Comparison against a non-personalized baseline.
+- Distribution of subjective feedback and reliable physiological response, by activity and individual, with sample counts.
+- Comparison of personalized recommendations against a non-personalized baseline.
 
 ## Controlled activity protocol
 
-For each evaluation session, document consent/assent as appropriate, anonymous participant ID, sensor placement, activity, duration, and relevant context. Capture pre- and post-activity windows using the same quality rules. Avoid claims of causal effectiveness from uncontrolled before/after changes.
+For each evaluation session, document consent/assent as appropriate, anonymous participant ID, sensor placement, selected need, activity, duration, and relevant context. Capture pre- and post-activity windows using the same quality rules. Keep subjective feedback and physiological response separate, and avoid claims of causal effectiveness from uncontrolled before/after changes.
 
 ## Definition of done for a phase
 
-A phase is complete only when code, tests, sample output, known limitations, and reproducible run instructions are recorded. A successful compile alone does not prove the sensor measurements are valid.
+A phase is complete only when code, tests, sample output, known limitations, and reproducible run instructions are recorded. A successful compile alone does not prove the sensor measurements are valid or that an activity helped.

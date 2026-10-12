@@ -1,76 +1,83 @@
-# Proposed Local Data Model
+# Data Model and Database
 
-Use SQLite for the local prototype. Keep raw sensor data separate from processed features and recommendation outcomes. The schema below is a design proposal; implement incrementally and add migrations rather than treating it as already present.
+MindMitra stores structured records in SQLite (`app/database/`) while **raw sensor readings remain in the CSV files** written by `app/sensors` (`data/raw/<session_id>.csv`). The database links a session to its raw file by path and metadata rather than duplicating every reading.
 
-## `students`
+Schema `app/database/schema.py`, repository/session logging `app/database/repository.py`.
 
-- `student_id` — anonymized local identifier, primary key
+## Migrations
+
+- The schema version is tracked with SQLite's `PRAGMA user_version`.
+- `MIGRATIONS` is an ordered tuple of `Migration(version, name, sql)`. Applied migrations are never re-run; `migrate()` returns the resulting version.
+- Migrations are **strictly additive**: tables use `CREATE TABLE IF NOT EXISTS`, each migration runs in its own transaction, and existing data is **never dropped or reset**.
+- To evolve the schema, append a new `Migration` with the next version. Do not edit an already-released migration.
+- `connect(path)` opens a connection with foreign keys enabled; `initialize(path)` opens and migrates.
+
+```python
+from app.database import Database
+
+with Database("data/mindmitra.db") as db:
+    db.upsert_student("student-1")
+    db.create_session("sess-1", student_id="student-1", need="relaxation")
+```
+
+## Tables
+
+### `students`
+- `student_id` (PK) — anonymous/pseudonymous local identifier. Avoid names or unnecessary identifying detail.
 - `created_at`
-- `consent_status` — where relevant to the evaluation protocol
-- Avoid storing names or unnecessary identifying details.
+- `consent_status` — where relevant to the evaluation protocol.
 
-## `sensor_sessions`
+### `sessions`
+- `session_id` (PK), `student_id` (FK), `started_at`, `ended_at`
+- `need` — the student-selected need
+- `available_time_seconds`, `context_json` — time budget and non-sensor context
+- `quality_status`, `recommendation_method`
+- `device`, `firmware_version`, `contract_version`, `notes`
 
-- `session_id` — primary key
-- `student_id` — nullable/foreign key depending on study design
-- `started_at`, `ended_at`
-- `device_id`, `firmware_version`, `data_contract_version`
-- `transport` — e.g. USB serial
-- `notes` — non-sensitive setup notes
+### `sensor_recordings`
+- `recording_id` (PK), `session_id` (FK), `path` (raw CSV), `contract_version`
+- `sampling_rate_hz`, `device`, `firmware_version`, `received_at`
+- Keeps raw readings in CSV; this table only links the file and records the sampling-rate metadata.
 
-## `sensor_readings`
+### `activities`
+- `activity_id` (PK), `name`, `category`, `default_duration_seconds`, `active`
+- Seeded from the configurable catalogue (`Database.seed_activities`); idempotent.
 
-- `reading_id` — primary key
-- `session_id` — foreign key
-- `device_time_ms`
-- `received_at`
-- `ir`, `bpm`, `gsr_adc`
-- `ax`, `ay`, `az`, `gx`, `gy`, `gz`, `accel_magnitude`
-- `quality_flags` — JSON text or normalized related table
-- Index by `(session_id, device_time_ms)`.
+### `recommendations`
+- `recommendation_id` (PK), `session_id` (FK), `student_id`, `created_at`
+- `need`, `available_time_seconds`
+- `activity_id`, `score`, `rank`, `reason`, `method`, `quality_status`
+- `accepted`, `accepted_at`
 
-## `feature_windows`
+### `feature_windows`
+- `feature_window_id` (PK), `session_id` (FK), `phase` (`pre`/`post`, CHECK), `window_index`
+- `start_time_ms`, `end_time_ms`, `feature_version`, `features_json`
 
-- `feature_window_id` — primary key
-- `session_id`
-- `window_start`, `window_end`
-- `feature_version`
-- PPG features, GSR features, motion features
-- `quality_score`, `quality_flags`
+### `activity_responses`
+- `response_id` (PK), `session_id` (FK), `recommendation_id` (FK), `student_id`
+- `activity_id`, `need`, `started_at`, `ended_at`, `duration_seconds`, `completed`
+- **Subjective** (separate): `subjective_helped`, `subjective_rating`, `subjective_notes`, `subjective_score`
+- **Physiological** (separate): `physiological_score`, `physiological_reliable`, `physiological_features_json`
+- `response_method`, `created_at`
 
-## `baselines`
+### `personalization_updates`
+- `update_id` (PK), `student_id`, `activity_id`, `need`, `response_id` (FK)
+- `observed_subjective`, `observed_physiological` — which signals counted toward the profile
+- `created_at`
 
-- `baseline_id` — primary key
-- `student_id`
-- `created_at`, `baseline_version`
-- Feature medians/spreads and accepted-window count
-- `valid_from`, `valid_to` (optional)
+## How a student's profile updates after a valid session
 
-## `activities`
+1. `create_session` records the anonymous student, need, available time, and context.
+2. `log_recommendation` records the recommended activity, score, reason, and method.
+3. `log_feature_window(phase="pre"|"post", ...)` records each captured feature window.
+4. `log_response(analysis, ...)` writes the separated subjective and physiological outcomes and a matching `personalization_updates` row.
+5. `load_profile(student_id)` rebuilds a `PersonalizationProfile` from stored outcomes; `personalized_score` then adjusts activity rankings using shrink-to-prior scoring (`docs/RECOMMENDATION_ENGINE.md`).
 
-- `activity_id` — primary key
-- `name`, `category`, `default_duration_seconds`
-- `instructions`, `safety_notes`, `active`
-
-## `recommendations`
-
-- `recommendation_id` — primary key
-- `session_id`, `student_id`, `created_at`
-- `estimated_state`, `quality_status`, `available_time_seconds`
-- `activity_id`, `score`, `reason`, `engine_version`
-- `accepted` / `completed` status, where collected
-
-## `activity_responses`
-
-- `response_id` — primary key
-- `recommendation_id`, `activity_id`, `student_id`
-- `started_at`, `ended_at`, `duration_seconds`
-- pre/post feature-window references
-- `response_score`, `score_version`, `quality_status`, `notes`
+A response with no subjective feedback and an unreliable physiological window records no observation in `personalization_updates`, so it cannot distort future rankings.
 
 ## Data integrity
 
-- Use foreign keys and transactions.
-- Keep raw records even if later feature calculations change, subject to consent and retention rules.
-- Do not store a response score without documenting how it was calculated.
+- Foreign keys are enabled for every connection.
+- Raw records are preserved even if later feature calculations change, subject to consent and retention rules.
+- Do not store a response score without documenting how it was calculated (the response method/version is stored on each row).
 - Export data with anonymized identifiers and units in column names or metadata.

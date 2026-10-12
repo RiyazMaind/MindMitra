@@ -1,5 +1,9 @@
 # Implementation Roadmap
 
+The roadmap follows the closed loop: **Student Input → Pre-Measurement → Recommendation → Guided Activity → Post-Measurement → Response Analysis → Personalization → Improved Recommendations.**
+
+Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench-only, `[ ]` planned.
+
 ## Phase 1 — Bench hardware validation
 **Status: In progress.**
 
@@ -16,56 +20,61 @@
 - [x] Save raw CSV without losing malformed-line diagnostics.
 - [x] Add sample fixture and parser tests.
 
-**Exit criteria:** a repeatable 2–5 minute collection with known dropped-row count and reproducible file format.
+**Exit criteria:** a repeatable 2–5 minute collection with known dropped-row count and reproducible file format. The pipeline exists in `app/sensors/`; the exit criteria still require a run against real hardware.
 
-> Software pipeline implemented in `app/sensors/` (contract, parser, sources, storage, collector, CLI). The exit criteria still require a run against real ESP32 hardware.
-
-
-## Phase 3 — Signal processing
+## Phase 3 — Signal processing and features
 - [x] Validate values, missing data, non-finite values, stale data, and rail conditions.
 - [x] Add beat-validity and motion-sensor quality checks (movement, stationary gravity sanity, gyro bias).
+- [x] Add PPG signal-quality window features.
+- [x] Add GSR baseline-relative features.
 - [ ] Validate/confirm sensor units (motion chip identity and scales still provisional).
-- [ ] Add PPG signal-quality window features.
-- [ ] Add GSR baseline-relative features.
 - [ ] Add per-person baseline collection and versioning.
 
-> Quality/validation layer implemented in `app/processing/quality.py` (see docs/DATA_QUALITY.md). Feature extraction, unit validation, and baselines remain.
+> Quality/validation layer in `app/processing/quality.py` (docs/DATA_QUALITY.md). Windowed features in `app/processing/features.py` (docs/FEATURES.md).
 
-## Phase 4 — Local storage and dashboard
-- [ ] Add SQLite repositories/migrations.
-- [ ] Show sensor availability, live values, quality, and session status.
-- [ ] Show history and export CSV.
+## Phase 4 — Activity catalogue and student input
+- [x] Configurable needs (`app.config.NEEDS`).
+- [x] Configurable activity catalogue with categories, duration ranges, and safety/accessibility notes.
+- [x] Available-time and preference inputs.
+- [ ] Optional activity timer / guidance UI.
 
-## Phase 5 — State estimation
-- [ ] Implement explainable rules and `INSUFFICIENT_DATA` state.
-- [ ] Unit-test all thresholds and edge cases.
-- [ ] Document baseline and state algorithm versions.
+## Phase 5 — Rule-based recommendation (Phase A)
+- [x] Filter activities by selected need and available time.
+- [x] Transparent scoring (need/time/preference/history) with a versioned engine.
+- [x] Human-readable reason and neutral fallback when data is poor or no activity matches.
+- [x] Integration with the personalization profile.
 
-## Phase 6 — Activity and recommendation engine
-- [ ] Create an activity catalogue.
-- [ ] Add available-time and context inputs.
-- [ ] Return activity, duration, reason, and quality status.
-- [ ] Add optional activity timer/instructions.
+## Phase 6 — Response analysis
+- [x] Capture pre/post feature windows.
+- [x] Compare comparable windows and flag invalid/non-comparable ones.
+- [x] Record completion and duration.
+- [x] Compute separate subjective and physiological outcomes with a documented method version.
 
-## Phase 7 — Closed-loop evaluation
-- [ ] Capture pre/post feature windows.
-- [ ] Record acceptance/completion.
-- [ ] Calculate a documented response score.
-- [ ] Display activity response history.
+## Phase 7 — Personalization (Phase B)
+- [x] Per-student outcome history keyed by activity and need.
+- [x] Shrink-to-prior scoring with a minimum-observation gate.
+- [x] Count reliable physiological responses only; ignore missing feedback.
+- [x] Persist and reload the profile (`app/database`).
+- [ ] Compare personalized recommendations with a non-personalized baseline offline.
 
-## Phase 8 — Personalization
-- [ ] Estimate per-person activity responses with minimum sample counts.
-- [ ] Compare personalized recommendations with a non-personalized baseline.
-- [ ] Investigate ML only after adequate validated data exists.
+## Phase 8 — Storage and dashboard
+- [x] SQLite schema with additive, versioned migrations.
+- [x] Session recommendation/response/feature-window logging.
+- [x] Seed the activity catalogue.
+- [ ] Lightweight local dashboard (live values, quality, recommendation, history).
+- [ ] CSV export of session history.
 
 ## Phase 9 — Context features and wearable iteration
-- [ ] Sitting/session-duration reminders.
+- [ ] Sitting/session-duration context.
 - [ ] Screen-break and user-confirmed hydration reminders.
-- [ ] BLE, battery, vibration, enclosure, and wrist-placement evaluation.
+- [ ] BLE transport behind the existing `ReadingSource` interface.
+- [ ] Battery, vibration motor, enclosure, and wrist-placement evaluation.
 
-## Phase 10 — Final evaluation
-- [ ] Define protocol and metrics.
-- [ ] Run repeatable tests.
-- [ ] Report limitations, data quality, and results honestly.
+## Phase 10 — Phase C and final evaluation
+- [ ] Define an evaluation protocol and metrics.
+- [ ] Offline-evaluate a contextual bandit / suitable recommender against the rule-based baseline once sufficient real data exists.
+- [ ] Run repeatable tests and report limitations, data quality, and results honestly.
+
+> WESAD may be used *separately* for signal-processing experiments. It must not be described as training MindMitra's personalized activity recommender.
 
 Do not mark a phase complete solely because a UI exists or a script runs; use the exit criteria and record evidence.

@@ -4,10 +4,10 @@
 
 1. Keep raw readings immutable.
 2. Separate sensor availability from signal quality.
-3. Calculate features over windows instead of making state decisions from one sample.
+3. Calculate features over windows instead of making decisions from one sample.
 4. Use motion information to flag possible PPG artifacts.
-5. Establish a personal baseline only from adequate-quality observations.
-6. Never treat heart rate or GSR alone as a direct measurement of psychological stress.
+5. Establish a personal baseline only from adequate-quality observations, and use it only to make pre/post windows **comparable**.
+6. Never treat heart rate or GSR alone as a direct measurement of psychological stress, and never infer a student's need from physiology.
 
 ## MAX30102 / PPG
 
@@ -33,14 +33,14 @@
 - Estimate gyroscope bias during a stationary calibration window.
 - Current board identity is unresolved (`WHO_AM_I = 0x70`), so register map and scales are provisional. Confirm exact chip/configuration before using these values as validated physical units.
 
-## Window features (initial proposals)
+## Window features (implemented)
 
-Feature extraction should be implemented only after data validation:
+Implemented in `app/processing/features.py` (see docs/FEATURES.md):
 
-- PPG: valid-beat count, median BPM, BPM variability, signal-quality score.
-- GSR: median ADC, baseline-relative delta, slope, variability, rail/saturation flag.
-- Motion: acceleration magnitude mean/std, motion-event flag, gyroscope magnitude mean/std.
-- Quality: missing fraction, stale-data flag, sensor availability, movement contamination flag.
+- PPG: valid-beat count and fraction, median/mean/min/max BPM, BPM variability, signal-quality flags.
+- GSR: median/mean/min/max ADC, robust baseline, baseline-relative delta, slope, variability, rail fractions.
+- Motion: acceleration magnitude mean/std/min/max, movement flag, gyroscope magnitude mean/std/max.
+- Quality: missing fraction, per-sensor availability, stale/time-reset counts, movement-contamination flag.
 
 ## Baseline
 
@@ -48,18 +48,24 @@ Feature extraction should be implemented only after data validation:
 - Exclude poor-quality windows and strong-motion intervals.
 - Store baseline version, time, number of accepted windows, and dispersion (e.g. median and robust spread).
 - Refresh cautiously; do not let a short artifact redefine the baseline.
+- Within-session baselines are supported today (`baseline_readings` / `baseline_adc` in the feature layer). Per-student baseline storage and versioning are planned (`app/baseline/`).
 
-## State output
+## Comparison for response analysis
 
-Use a transparent output schema such as:
+There is **no physiological-arousal state and no stress classification**. Instead, response analysis (`app/response/`) compares a pre-activity window with a comparable post-activity window and reports signed change features:
 
 ```json
 {
-  "state": "INSUFFICIENT_DATA",
-  "confidence": 0.0,
-  "quality_flags": ["motion_sensor_scale_unverified"],
-  "reasons": ["Not enough validated baseline data"]
+  "hr_median_delta": -10.0,
+  "gsr_relative_change_delta": -0.1,
+  "physiological_reliable": true,
+  "physiological_score": 0.75,
+  "flags": ["heuristic_direction_lower_is_positive"]
 }
 ```
 
-Allowed initial states: `LOW`, `NORMAL`, `ELEVATED`, `INSUFFICIENT_DATA`. These describe a prototype physiological-arousal estimate, not a clinical or psychological diagnosis.
+- Windows are only comparable when both have enough samples and neither is movement-contaminated.
+- The physiological score is a heuristic indicator whose direction (lower arousal-proxy is treated as positive) is flagged explicitly; it is an observation, not proof of effectiveness.
+- Subjective feedback is stored separately from these physiological features.
+
+Motion values remain provisional (`motion_sensor_scale_unverified`) until the chip identity and scale factors are confirmed.

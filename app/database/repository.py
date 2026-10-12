@@ -1,0 +1,378 @@
+"""Persistence for the closed-loop wellbeing records.
+
+``Database`` wraps a SQLite connection and logs one student session:
+the student (anonymous), the session and its context, the recommended and
+performed activity, pre/post feature windows, the subjective and
+physiological response, and the personalization update derived from it.
+
+Raw sensor readings are *not* duplicated here; ``log_recording`` links a
+session to the raw CSV written by ``app.sensors`` (path + metadata only).
+
+See docs/DATA_MODEL.md.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from app.database.schema import initialize
+from app.personalization import ActivityOutcome, PersonalizationProfile
+from app.response import ResponseAnalysis
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _bool_to_int(value: Optional[bool]) -> Optional[int]:
+    return None if value is None else (1 if value else 0)
+
+
+class Database:
+    """Thin, explicit repository over the MindMitra SQLite schema."""
+
+    def __init__(self, path: str = ":memory:", conn: Optional[sqlite3.Connection] = None):
+        self.path = path
+        self.conn = conn if conn is not None else initialize(path)
+
+    # ── lifecycle ────────────────────────────────────────────────────
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> "Database":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
+
+    # ── students ─────────────────────────────────────────────────────
+
+    def upsert_student(
+        self, student_id: str, *, consent_status: Optional[str] = None
+    ) -> None:
+        """Insert an anonymous student if not already present."""
+        self.conn.execute(
+            """
+            INSERT INTO students (student_id, created_at, consent_status)
+            VALUES (?, ?, ?)
+            ON CONFLICT (student_id) DO UPDATE SET
+                consent_status = COALESCE(excluded.consent_status,
+                                          students.consent_status)
+            """,
+            (student_id, _utc_now(), consent_status),
+        )
+        self.conn.commit()
+
+    # ── sessions ─────────────────────────────────────────────────────
+
+    def create_session(
+        self,
+        session_id: str,
+        *,
+        student_id: Optional[str] = None,
+        need: Optional[str] = None,
+        available_time_seconds: Optional[int] = None,
+        context: Optional[Mapping[str, Any]] = None,
+        quality_status: Optional[str] = None,
+        recommendation_method: Optional[str] = None,
+        device: Optional[str] = None,
+        firmware_version: Optional[str] = None,
+        contract_version: Optional[str] = None,
+        started_at: Optional[str] = None,
+    ) -> str:
+        if student_id is not None:
+            self.upsert_student(student_id)
+        self.conn.execute(
+            """
+            INSERT INTO sessions (
+                session_id, student_id, started_at, need,
+                available_time_seconds, context_json, quality_status,
+                recommendation_method, device, firmware_version,
+                contract_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                student_id,
+                started_at or _utc_now(),
+                need,
+                available_time_seconds,
+                json.dumps(dict(context)) if context else None,
+                quality_status,
+                recommendation_method,
+                device,
+                firmware_version,
+                contract_version,
+            ),
+        )
+        self.conn.commit()
+        return session_id
+
+    def end_session(self, session_id: str, *, ended_at: Optional[str] = None) -> None:
+        self.conn.execute(
+            "UPDATE sessions SET ended_at = ? WHERE session_id = ?",
+            (ended_at or _utc_now(), session_id),
+        )
+        self.conn.commit()
+
+    # ── recordings / activities / recommendations ────────────────────
+
+    def log_recording(
+        self,
+        session_id: str,
+        *,
+        path: str,
+        contract_version: Optional[str] = None,
+        sampling_rate_hz: Optional[float] = None,
+        device: Optional[str] = None,
+        firmware_version: Optional[str] = None,
+        received_at: Optional[str] = None,
+    ) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO sensor_recordings (
+                session_id, path, contract_version, sampling_rate_hz,
+                device, firmware_version, received_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                path,
+                contract_version,
+                sampling_rate_hz,
+                device,
+                firmware_version,
+                received_at or _utc_now(),
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def seed_activities(self, catalog) -> int:
+        """Insert/refresh the activity catalogue (idempotent)."""
+        rows = [
+            (
+                a.activity_id,
+                a.name,
+                a.category,
+                a.default_duration_seconds,
+                _bool_to_int(a.active),
+            )
+            for a in catalog.list(active_only=False)
+        ]
+        self.conn.executemany(
+            """
+            INSERT INTO activities (
+                activity_id, name, category, default_duration_seconds, active
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (activity_id) DO UPDATE SET
+                name = excluded.name,
+                category = excluded.category,
+                default_duration_seconds = excluded.default_duration_seconds,
+                active = excluded.active
+            """,
+            rows,
+        )
+        self.conn.commit()
+        return len(rows)
+
+    def log_recommendation(
+        self,
+        *,
+        session_id: Optional[str],
+        student_id: Optional[str],
+        need: Optional[str],
+        available_time_seconds: Optional[int],
+        activity_id: Optional[str],
+        score: Optional[float],
+        rank: int = 1,
+        reason: Optional[str] = None,
+        method: Optional[str] = None,
+        quality_status: Optional[str] = None,
+        accepted: Optional[bool] = None,
+        created_at: Optional[str] = None,
+    ) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO recommendations (
+                session_id, student_id, created_at, need,
+                available_time_seconds, activity_id, score, rank, reason,
+                method, quality_status, accepted, accepted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                student_id,
+                created_at or _utc_now(),
+                need,
+                available_time_seconds,
+                activity_id,
+                score,
+                rank,
+                reason,
+                method,
+                quality_status,
+                _bool_to_int(accepted),
+                _utc_now() if accepted else None,
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def log_feature_window(
+        self,
+        *,
+        session_id: Optional[str],
+        phase: str,
+        window_features,
+    ) -> int:
+        if phase not in ("pre", "post"):
+            raise ValueError("phase must be 'pre' or 'post'")
+        meta = window_features.meta
+        cur = self.conn.execute(
+            """
+            INSERT INTO feature_windows (
+                session_id, phase, window_index, start_time_ms, end_time_ms,
+                feature_version, features_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                phase,
+                meta.window_index,
+                meta.start_time_ms,
+                meta.end_time_ms,
+                window_features.version,
+                json.dumps(window_features.to_dict(), default=str),
+            ),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def log_response(
+        self,
+        analysis: ResponseAnalysis,
+        *,
+        session_id: Optional[str] = None,
+        recommendation_id: Optional[int] = None,
+        student_id: Optional[str] = None,
+        started_at: Optional[str] = None,
+        ended_at: Optional[str] = None,
+    ) -> int:
+        """Persist a response and record the personalization update."""
+        subjective = analysis.subjective
+        physiological = analysis.physiological
+        cur = self.conn.execute(
+            """
+            INSERT INTO activity_responses (
+                session_id, recommendation_id, student_id, activity_id, need,
+                started_at, ended_at, duration_seconds, completed,
+                subjective_helped, subjective_rating, subjective_notes,
+                subjective_score, physiological_score,
+                physiological_reliable, physiological_features_json,
+                response_method, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                recommendation_id,
+                student_id,
+                analysis.activity_id,
+                analysis.need,
+                started_at,
+                ended_at,
+                analysis.duration_seconds,
+                _bool_to_int(analysis.completed),
+                _bool_to_int(subjective.helped),
+                subjective.rating,
+                subjective.notes,
+                analysis.subjective_score,
+                analysis.physiological_score,
+                _bool_to_int(physiological.reliable),
+                json.dumps(physiological.to_dict(), default=str),
+                analysis.method,
+                _utc_now(),
+            ),
+        )
+        response_id = int(cur.lastrowid)
+        self.conn.execute(
+            """
+            INSERT INTO personalization_updates (
+                student_id, activity_id, need, response_id,
+                observed_subjective, observed_physiological, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                student_id,
+                analysis.activity_id,
+                analysis.need,
+                response_id,
+                _bool_to_int(analysis.subjective_score is not None),
+                _bool_to_int(
+                    analysis.physiological_score is not None
+                    and physiological.reliable
+                ),
+                _utc_now(),
+            ),
+        )
+        self.conn.commit()
+        return response_id
+
+    # ── read-back / personalization ──────────────────────────────────
+
+    def load_outcomes(self, student_id: str) -> List[ActivityOutcome]:
+        """Load a student's recorded outcomes for personalization."""
+        rows = self.conn.execute(
+            """
+            SELECT activity_id, need, session_id, duration_seconds, completed,
+                   subjective_score, physiological_score,
+                   physiological_reliable
+            FROM activity_responses
+            WHERE student_id = ?
+            ORDER BY response_id
+            """,
+            (student_id,),
+        ).fetchall()
+        return [
+            ActivityOutcome(
+                activity_id=row["activity_id"],
+                need=row["need"],
+                completed=bool(row["completed"]),
+                duration_seconds=row["duration_seconds"],
+                subjective_score=row["subjective_score"],
+                physiological_score=row["physiological_score"],
+                physiological_reliable=bool(row["physiological_reliable"]),
+                session_id=row["session_id"] or "",
+            )
+            for row in rows
+        ]
+
+    def load_profile(self, student_id: str) -> PersonalizationProfile:
+        """Build a :class:`PersonalizationProfile` from stored outcomes."""
+        return PersonalizationProfile(student_id, outcomes=self.load_outcomes(student_id))
+
+    def recent_responses(self, student_id: str, *, limit: int = 20) -> List[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT response_id, activity_id, need, completed, duration_seconds,
+                   subjective_helped, subjective_rating, subjective_score,
+                   physiological_score, physiological_reliable, created_at
+            FROM activity_responses
+            WHERE student_id = ?
+            ORDER BY response_id DESC
+            LIMIT ?
+            """,
+            (student_id, limit),
+        ).fetchall()
+
+    def get_session(self, session_id: str) -> Optional[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+
+    def session_count(self) -> int:
+        return int(self.conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])

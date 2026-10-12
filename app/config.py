@@ -161,9 +161,227 @@ QUALITY = {
 }
 
 
-# ── Recommendation engine defaults (placeholder) ────────────────────
+# ── Windowed feature extraction (Phase 3) ───────────────────────────
+# Thresholds for app/processing/features.py.  Window sizes are sample
+# counts and are configurable per call.  Motion-derived values inherit
+# the provisional scaling caveat from the quality layer.
+FEATURES = {
+    "window_size": 50,             # default samples per feature window
+    "min_samples": 3,              # min usable samples to compute a feature
+    "min_hr_valid_fraction": 0.5,  # below -> heart-rate features unreliable
+    "max_rail_fraction": 0.2,      # above -> GSR features unreliable
+    "movement_std_threshold": 0.5,  # accel magnitude std above = moving
+    "version": "features-v1",
+}
+
+
+# ── Student needs (configurable) ────────────────────────────────────
+# The student explicitly selects what they need help with.  MindMitra
+# does NOT infer a need or a stress level from physiology.  Add or
+# rename needs here rather than hardcoding them across the system.
+NEEDS = {
+    "relaxation": {"label": "Relaxation"},
+    "focus": {"label": "Improve focus"},
+    "restless": {"label": "Feeling restless"},
+    "tiredness": {"label": "Tiredness"},
+    "break": {"label": "Take a break"},
+}
+DEFAULT_NEED = "relaxation"
+
+
+# ── Activity categories (configurable) ──────────────────────────────
+# Categories are labels for grouping activities; the catalogue itself is
+# defined in ACTIVITIES below and can be extended without code changes.
+ACTIVITY_CATEGORIES = (
+    "breathing",
+    "meditation",
+    "stretching",
+    "yoga",
+    "movement",
+    "break",
+    "hydration",
+)
+
+
+# ── Activity catalogue (configurable) ───────────────────────────────
+# Each activity declares which student needs it suits, a duration range,
+# guidance text, and optional accessibility/safety notes.  Times are in
+# seconds.  This is the single source of truth for the activity catalogue
+# (see app/activities/catalog.py).
+ACTIVITIES = [
+    {
+        "id": "box_breathing",
+        "name": "Box breathing",
+        "category": "breathing",
+        "needs": ["relaxation", "restless", "focus", "break"],
+        "default_duration_seconds": 180,
+        "min_duration_seconds": 60,
+        "max_duration_seconds": 600,
+        "instructions": "Breathe in 4s, hold 4s, out 4s, hold 4s. Repeat.",
+        "safety_notes": "Stop if you feel light-headed and breathe normally.",
+        "requires_confirmation": False,
+        "accessibility": "Can be done seated; no movement required.",
+    },
+    {
+        "id": "slow_breathing",
+        "name": "Slow paced breathing",
+        "category": "breathing",
+        "needs": ["relaxation", "restless", "break"],
+        "default_duration_seconds": 120,
+        "min_duration_seconds": 60,
+        "max_duration_seconds": 600,
+        "instructions": "Breathe in for 4s and out for 6s, keeping it smooth.",
+        "safety_notes": "Return to natural breathing if uncomfortable.",
+        "requires_confirmation": False,
+        "accessibility": "Seated or lying down.",
+    },
+    {
+        "id": "quiet_pause",
+        "name": "Quiet pause",
+        "category": "meditation",
+        "needs": ["relaxation", "focus", "break", "tiredness"],
+        "default_duration_seconds": 180,
+        "min_duration_seconds": 60,
+        "max_duration_seconds": 900,
+        "instructions": "Sit comfortably and rest attention on your breathing.",
+        "safety_notes": "Optional; stop if you become uncomfortable.",
+        "requires_confirmation": False,
+        "accessibility": "Eyes can stay open if preferred.",
+    },
+    {
+        "id": "body_scan",
+        "name": "Short body scan",
+        "category": "meditation",
+        "needs": ["relaxation", "restless", "tiredness"],
+        "default_duration_seconds": 240,
+        "min_duration_seconds": 120,
+        "max_duration_seconds": 900,
+        "instructions": "Move attention slowly from feet to head, noticing sensations.",
+        "safety_notes": "Keep attention gentle; stop if distressing.",
+        "requires_confirmation": False,
+        "accessibility": "Seated or lying down.",
+    },
+    {
+        "id": "neck_shoulder_stretch",
+        "name": "Neck and shoulder stretch",
+        "category": "stretching",
+        "needs": ["restless", "tiredness", "break", "focus"],
+        "default_duration_seconds": 120,
+        "min_duration_seconds": 60,
+        "max_duration_seconds": 300,
+        "instructions": "Slow, gentle neck rolls and shoulder shrugs within comfort.",
+        "safety_notes": "Do not force range of motion; stop if painful.",
+        "requires_confirmation": False,
+        "accessibility": "Can be done seated.",
+    },
+    {
+        "id": "seated_stretch",
+        "name": "Seated stretch",
+        "category": "stretching",
+        "needs": ["restless", "break", "focus"],
+        "default_duration_seconds": 120,
+        "min_duration_seconds": 60,
+        "max_duration_seconds": 300,
+        "instructions": "Reach, twist, and stretch gently while seated.",
+        "safety_notes": "Stay within a comfortable range.",
+        "requires_confirmation": False,
+        "accessibility": "Designed for seated use; no floor space needed.",
+    },
+    {
+        "id": "gentle_yoga",
+        "name": "Gentle yoga sequence",
+        "category": "yoga",
+        "needs": ["restless", "relaxation", "tiredness"],
+        "default_duration_seconds": 300,
+        "min_duration_seconds": 120,
+        "max_duration_seconds": 900,
+        "instructions": "A short sequence of gentle standing and floor poses.",
+        "safety_notes": "Skip poses that cause pain; use support as needed.",
+        "requires_confirmation": False,
+        "accessibility": "Chair-based variations available.",
+    },
+    {
+        "id": "short_walk",
+        "name": "Short walk",
+        "category": "movement",
+        "needs": ["restless", "focus", "tiredness", "break"],
+        "default_duration_seconds": 300,
+        "min_duration_seconds": 120,
+        "max_duration_seconds": 1200,
+        "instructions": "Walk at an easy pace, ideally outdoors or to a window.",
+        "safety_notes": "Choose a safe route; stop if unwell.",
+        "requires_confirmation": False,
+        "accessibility": "Replace with seated movement if walking is difficult.",
+    },
+    {
+        "id": "screen_break",
+        "name": "Screen break",
+        "category": "break",
+        "needs": ["break", "focus", "tiredness", "relaxation", "restless"],
+        "default_duration_seconds": 120,
+        "min_duration_seconds": 30,
+        "max_duration_seconds": 1800,
+        "instructions": "Step away from screens; rest your eyes and stretch.",
+        "safety_notes": "Take a break from any activity that feels uncomfortable.",
+        "requires_confirmation": False,
+        "accessibility": "No equipment required.",
+    },
+    {
+        "id": "hydration_reminder",
+        "name": "Hydration break",
+        "category": "hydration",
+        "needs": ["break", "tiredness", "focus"],
+        "default_duration_seconds": 60,
+        "min_duration_seconds": 30,
+        "max_duration_seconds": 300,
+        "instructions": "Drink some water and pause before returning to work.",
+        "safety_notes": "User-confirmed; not detected by sensors.",
+        "requires_confirmation": True,
+        "accessibility": "No equipment required.",
+    },
+]
+
+
+# ── Recommendation engine (Phase A rules / Phase B personalization) ──
+# Scores combine student-selected need, available time, preferences, and
+# (when available) per-student activity history.  Weights and versions
+# are recorded with every recommendation.  No stress thresholds exist:
+# the student selects the need, and physiology is never used to label a
+# student's mental state.
 RECOMMENDATION = {
-    "stress_threshold_low": 0.3,
-    "stress_threshold_high": 0.7,
-    "cooldown_minutes": 10,
+    "engine_version": "rules-v1",
+    "personalized_engine_version": "rules-personalized-v1",
+    "max_alternatives": 3,
+    # Score weights (Phase A, rule-based).
+    "weight_need_fit": 1.0,
+    "weight_time_fit": 0.5,
+    "weight_preference_fit": 0.4,
+    "weight_history": 0.6,
+    # Neutral prior used before a student has enough history.
+    "history_prior_score": 0.5,
+}
+
+
+# ── Personalization (Phase B, per-student outcome history) ──────────
+# Activity rankings are adjusted from accumulated individual outcomes.
+# Observations are shrunk toward a neutral prior so a single session
+# cannot dominate, and physiological evidence is only counted when the
+# sensor windows pass quality checks.
+PERSONALIZATION = {
+    "profile_version": "personalization-v1",
+    "prior_score": 0.5,                   # neutral score before history
+    "prior_weight": 3.0,                  # shrinkage strength (pseudo-observations)
+    "min_observations": 2,                # below this, keep the neutral prior
+    "subjective_weight": 1.0,             # weight of subjective feedback
+    "physiological_weight": 0.5,          # weight of reliable sensor response
+}
+
+
+# ── Response analysis (pre/post comparison) ─────────────────────────
+# Subjective feedback and physiological response are computed and stored
+# separately.  A physiological change is an observation, not proof that
+# the activity caused an improvement.
+RESPONSE = {
+    "analysis_version": "response-v1",
+    "min_window_samples": 3,              # samples needed per window
 }

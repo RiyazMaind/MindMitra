@@ -1,56 +1,71 @@
-# MindMitra v0.1
+# MindMitra
 
-## What is MindMitra?
+MindMitra is a wearable-assisted, personalized student wellbeing system built with an ESP32, physiological sensors, Python, and a personalized recommendation engine.
 
-MindMitra is a software prototype for a wearable-oriented student wellbeing system. It monitors physiological signals to detect stress levels and provides personalized recommendations to help students manage their mental health.
+A student chooses **what they need help with**, receives a suitable short **activity**, completes a **guided activity**, tells the system **whether it helped**, and MindMitra uses accumulated individual history to improve **future recommendations**.
 
-## Purpose of v0.1
+MindMitra is a **wellbeing-support prototype, not a medical device**. It does **not** detect, classify, or diagnose stress, anxiety, or any mental-health condition. The student explicitly selects their need; physiological signals are measured before and after an activity to *describe* the body's response, never to label a student.
 
-Version 0.1 establishes the project foundation with:
-- Complete directory structure and module organization
-- Centralized configuration system
-- Basic application entry point
-- **Sensor Simulator** for generating test physiological data
-- Placeholder modules for remaining core functionality
+## Core workflow
 
-**Current Status:** Sensor Simulator implemented
+```
+Student Input → Pre-Activity Measurement → Activity Recommendation
+      → Guided Activity → Post-Activity Measurement → Response Analysis
+      → Personalization → Improved Future Recommendations
+```
 
-## Sensor Simulator
+| Step | Description |
+|------|-------------|
+| **Student Input** | The student selects a need (relaxation, focus, feeling restless, tiredness, break) and how much time they have. |
+| **Pre-Activity Measurement** | A short physiological window is captured and its signal quality is checked. |
+| **Activity Recommendation** | An activity is recommended from a configurable catalogue using need, time, suitability, preferences, and history. |
+| **Guided Activity** | The student is guided through breathing, meditation, stretching, yoga, or a short break. |
+| **Post-Activity Measurement** | A comparable post-activity window is captured under the same quality rules. |
+| **Response Analysis** | Subjective feedback and physiological response are computed **and stored separately**. |
+| **Personalization** | The student's activity profile is updated from reliable outcomes (Phase B). |
+| **Improved Recommendations** | Future recommendations can rank activities using accumulated individual history (Phase C explores ML). |
 
-### Why it exists
+## Recommendation and personalization phases
 
-Physical hardware (ESP32 + MAX30102 + GSR + MPU6050) is not yet available. The sensor simulator generates realistic synthetic physiological data so the downstream software pipeline (signal processing, state detection, recommendations) can be developed and tested against controlled inputs.
+- **Phase A — Rule-based recommendation.** Transparent scoring from the student-selected need, available time, activity suitability, preferences/accessibility, and existing history. *Implemented.*
+- **Phase B — Personalized scoring.** A per-student history of activity outcomes adjusts activity rankings using feedback, reliable physiological change, need/context, duration/completion, and the number/reliability of previous observations. Observations are shrunk toward a neutral prior so a single session cannot dominate. *Implemented (lightweight).*
+- **Phase C — Machine learning.** After enough real interaction data, evaluate a contextual-bandit or other suitable recommender. **Not implemented.** MindMitra does not use stress classification as its model. WESAD may be used *separately* for signal-processing experiments, but it does not train the activity recommender.
 
-When the ESP32 hardware arrives, this module will be swapped out for a live sensor source. **No downstream modules need to change** — they consume the same `SensorReading` data structure regardless of the data source.
+## Repository layout
 
-### Current sensor fields
+```
+MindMitra/
+├── app/
+│   ├── main.py              # Application entry point
+│   ├── config.py            # Centralized configuration (needs, activities, thresholds)
+│   ├── sensors/             # Simulator + ESP32 serial ingestion
+│   ├── processing/          # Signal quality checks + windowed feature extraction
+│   ├── activities/          # Configurable activity catalogue
+│   ├── recommendation/      # Phase A rule-based recommendation engine
+│   ├── response/            # Pre/post response analysis (subjective vs physiological)
+│   ├── personalization/     # Phase B per-student scoring profile
+│   ├── database/            # SQLite schema, migrations, session logging
+│   ├── baseline/            # Per-student baselines (planned)
+│   ├── context/             # Non-sensor context (planned)
+│   ├── state/               # Reserved; no stress classification (see docs/DECISIONS.md)
+│   └── dashboard/           # Local UI (future)
+├── docs/                    # Design and reference documentation (start at docs/README.md)
+├── tests/                   # Unit and integration tests
+├── requirements.txt
+└── README.md
+```
 
-| Field | Unit | Source (future hardware) |
-|-------|------|--------------------------|
-| `timestamp` | ISO 8601 datetime | System clock on ESP32 |
-| `heart_rate` | BPM | MAX30102 PPG sensor |
-| `gsr` | µS (microsiemens) | GSR/EDA sensor |
-| `motion` | g-force magnitude | MPU6050 accelerometer |
+## Implemented features and quick starts
 
-### Test scenarios
+### Sensor simulator
 
-The simulator supports five scenarios, each producing controlled test data for a specific pipeline-testing purpose. **These are software test signals, not medically accurate physiology.**
-
-| Scenario | Purpose | Key characteristics |
-|----------|---------|---------------------|
-| **baseline** | Establish individual baseline | Stable HR/GSR, low motion, small natural variation |
-| **normal** | Typical daily readings | Moderate natural variation, low-moderate movement |
-| **elevated** | Sustained physiological change | Higher HR and GSR vs baseline, low motion |
-| **relaxation** | Post-activity recovery | Gradual decrease from elevated toward resting |
-| **motion_artifact** | Signal quality testing | High movement, unstable HR/GSR, sudden spikes |
-
-### Quick start
+Physical hardware (ESP32 + MAX30102 + GSR + MPU6050) is used for real capture, but the simulator generates synthetic physiological data so the pipeline can be developed and tested without hardware.
 
 ```bash
-# Run the CLI demo (30 seconds of data for 3 scenarios)
 python -m app.sensors.simulator
+```
 
-# Generate readings programmatically
+```python
 from app.sensors import SensorSimulator
 
 sim = SensorSimulator(scenario="baseline", seed=42)
@@ -58,22 +73,11 @@ readings = sim.generate(duration_seconds=60)
 sim.save_csv(readings, "baseline_60s.csv")
 ```
 
-### Reproducibility
+Scenarios (`baseline`, `normal`, `elevated`, `relaxation`, `motion_artifact`) are **software test signals, not medically accurate physiology**.
 
-Pass the same `seed` to get identical output every time:
+### ESP32 data ingestion
 
-```python
-a = SensorSimulator(scenario="baseline", seed=42)
-b = SensorSimulator(scenario="baseline", seed=42)
-assert a.generate() == b.generate()
-```
-
-## ESP32 Data Ingestion
-
-The ingestion pipeline reads the ESP32 combined CSV stream (11 fields — see
-`docs/DATA_CONTRACT.md`), validates each line, stamps it with a host-side UTC
-receive timestamp and session ID, and saves raw values locally. Malformed and
-skipped lines are counted and logged separately.
+Reads the ESP32 combined CSV stream (11 fields — see `docs/DATA_CONTRACT.md`), validates each line, stamps a host-side UTC timestamp and session ID, and saves raw values locally.
 
 ```bash
 # Live collection from an ESP32 (close the Arduino Serial Monitor first)
@@ -83,138 +87,116 @@ python -m app.sensors.ingest --source serial --port COM3 --duration 180
 python -m app.sensors.ingest --source file --file tests/fixtures/esp32_sample.csv
 ```
 
-Output goes to `data/raw/<session_id>.csv` (accepted rows, raw values) and
-`data/raw/<session_id>.errors.csv` (rejected/skipped diagnostics).
+Output goes to `data/raw/<session_id>.csv` (accepted rows) and `data/raw/<session_id>.errors.csv` (rejected/skipped diagnostics).
 
-## Sensor Data Quality
+### Sensor data quality and windowed features
 
-The quality layer (`app/processing/quality.py`) annotates readings with
-modular checks for missing/non-finite values, implausible ranges, GSR rails,
-stale data, and motion-sensor quality. It never modifies raw data.
+The quality layer (`app/processing/quality.py`) annotates readings with modular checks (missing values, implausible ranges, GSR rails, stale data, motion quality) and never modifies raw data. The feature layer (`app/processing/features.py`) turns validated windows into compact, comparable numbers.
 
 ```bash
-# Assess a raw session CSV; writes <input>.quality.csv (raw file untouched)
-python -m app.processing.quality_cli --input data/raw/<session_id>.csv
+python -m app.processing.quality_cli  --input data/raw/<session_id>.csv
+python -m app.processing.features_cli --input data/raw/<session_id>.csv --window-size 50
 ```
 
-See `docs/DATA_QUALITY.md` for the checks, thresholds, and limitations.
+### Activity catalogue
 
-## Future Hardware
+```python
+from app.activities import default_catalog
 
-- **ESP32** microcontroller
-- **MAX30102** pulse oximeter/heart rate sensor
-- **GSR/EDA** (Galvanic Skin Response/Electrodermal Activity) sensor
-- **MPU6050** accelerometer/gyroscope for motion tracking
-
-## Core Loop
-
-MindMitra follows a continuous improvement cycle:
-
-```
-Sense → Understand → Recommend → Act → Measure → Learn → Personalize
+catalog = default_catalog()
+catalog.for_need("relaxation", available_time_seconds=180)
 ```
 
-| Step | Description |
-|------|-------------|
-| **Sense** | Collect physiological data from sensors |
-| **Understand** | Process signals and detect stress patterns |
-| **Recommend** | Suggest appropriate wellbeing activities |
-| **Act** | Deliver recommendations to the user |
-| **Measure** | Track response to interventions |
-| **Learn** | Analyze outcomes and improve models |
-| **Personalize** | Adapt to individual user patterns |
+Categories and activities are configured in `app.config` and are not hardcoded into the recommendation logic.
 
-## Project Structure
+### Recommendation (Phase A)
 
-```
-MindMitra/
-├── app/
-│   ├── __init__.py
-│   ├── main.py              # Application entry point
-│   ├── config.py            # Centralized configuration
-│   ├── sensors/             # Sensor data collection
-│   │   ├── __init__.py
-│   │   ├── models.py        # SensorReading dataclass
-│   │   └── simulator.py     # SensorSimulator + CLI demo
-│   ├── processing/          # Signal processing & feature extraction
-│   ├── baseline/            # Baseline calibration
-│   ├── state/               # Real-time state detection
-│   ├── context/             # Contextual awareness
-│   ├── recommendation/      # Recommendation engine
-│   ├── activities/          # Activity management
-│   ├── response/            # Response tracking
-│   ├── personalization/     # Personalization engine
-│   ├── database/            # SQLite data storage
-│   └── dashboard/           # Visualization (future)
-├── data/
-│   ├── raw/                 # Raw sensor data (CSV exports)
-│   ├── processed/           # Processed features
-│   └── exports/             # Exported reports
-├── tests/                   # Unit tests
-├── requirements.txt         # Python dependencies
-└── README.md                # This file
+```python
+from app.recommendation import RecommendationEngine, RecommendationRequest
+
+engine = RecommendationEngine()
+result = engine.recommend(
+    RecommendationRequest(student_id="student-1", need="relaxation",
+                          available_time_seconds=180)
+)
+print(result.recommended.name, "-", result.reason)
 ```
 
-## Module Descriptions
+### Response analysis and personalization (Phase B)
 
-| Module | Purpose |
-|--------|---------|
-| `sensors` | Collect data from simulator or ESP32 hardware |
-| `processing` | Filter noise, extract features from raw signals |
-| `baseline` | Establish and update individual baseline measurements |
-| `state` | Detect current stress/emotional state |
-| `context` | Consider environmental and temporal context |
-| `recommendation` | Generate personalized activity suggestions |
-| `activities` | Manage available wellbeing activities |
-| `response` | Track user response to recommendations |
-| `personalization` | Learn and adapt to individual patterns |
-| `database` | Store all data in SQLite database |
-| `dashboard` | Visualize data and system status (future) |
+```python
+from app.response import SubjectiveFeedback, analyze_response
+from app.database import Database
 
-## Installation
+analysis = analyze_response(
+    activity_id="box_breathing", need="relaxation",
+    pre_window=pre, post_window=post,
+    feedback=SubjectiveFeedback(helped=True, rating=0.8),
+    completed=True, duration_seconds=180,
+)
+
+with Database("data/mindmitra.db") as db:
+    db.create_session("sess-1", student_id="student-1", need="relaxation")
+    db.log_response(analysis, session_id="sess-1", student_id="student-1")
+    profile = db.load_profile("student-1")
+    print(profile.personalized_score("box_breathing", "relaxation"))
+```
+
+Each session records the anonymous student id, session id and timestamps, selected need, available time/context, recommended and performed activity, duration and completion, pre/post sensor features, signal-quality and motion indicators, subjective feedback, separate physiological-response features, and the recommendation method.
+
+## Hardware
+
+- **ESP32-S3** microcontroller (or compatible ESP32)
+- **MAX30102** pulse oximeter / heart-rate (PPG) sensor
+- **GSR/EDA** (electrodermal activity) sensor
+- **MPU6050** accelerometer/gyroscope (module identity still being confirmed — see caveats)
+- **Optional** vibration motor for activity guidance
+
+Transport is USB serial during development; BLE is a later phase behind the existing `ReadingSource` interface.
+
+## Installation and testing
 
 ```bash
-# Create virtual environment
 python -m venv .venv
-
-# Activate environment
-# Windows:
-.venv\Scripts\activate
-# Linux/Mac:
-source .venv/bin/activate
-
-# Install dependencies
+# Windows:  .venv\Scripts\activate
+# Linux/Mac: source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run the sensor simulator demo
-python -m app.sensors.simulator
-
-# Run tests
-pytest tests/ -v
+python -m app.sensors.simulator   # demo the simulator
+python -m app.main                # application entry point
+pytest tests/ -v                  # run the test suite
 ```
 
-## Usage
+There is no lint/type-check configuration in the repository; `pytest` is the verification command.
 
-```bash
-# Run the sensor simulator demo
-python -m app.sensors.simulator
+## Current status
 
-# Start MindMitra
-python -m app.main
-```
-
-## Current Status
-
-- [x] Project structure created
-- [x] Configuration system implemented
-- [x] Application entry point established
+- [x] Project structure and centralized configuration
 - [x] Sensor simulator with 5 scenarios
 - [x] ESP32 serial CSV ingestion (parse, validate, timestamp, save raw)
 - [x] Sensor data quality & validation (ranges, missing, stale, motion)
-- [ ] Signal processing features (v0.3)
-- [ ] Database schema (v0.4)
-- [ ] Recommendation engine (v0.5)
-- [ ] Dashboard (v0.6)
+- [x] Windowed feature extraction (HR, GSR, accel, gyro, quality)
+- [x] Configurable activity catalogue
+- [x] Phase A rule-based recommendation engine
+- [x] Pre/post response analysis (subjective separate from physiological)
+- [x] Phase B per-student personalization profile
+- [x] SQLite schema, additive migrations, session logging
+- [ ] Per-student baseline collection and versioning
+- [ ] Local dashboard
+- [ ] Phase C contextual-bandit / ML evaluation (after sufficient real data)
+- [ ] BLE transport and wearable iteration
+
+Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository.
+
+## Documentation
+
+Start at [`docs/README.md`](docs/README.md). Key documents:
+
+- [`docs/PROJECT_OVERVIEW.md`](docs/PROJECT_OVERVIEW.md) — goals, scope, non-goals
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — data flow and module boundaries
+- [`docs/RECOMMENDATION_ENGINE.md`](docs/RECOMMENDATION_ENGINE.md) — recommendation and personalization design
+- [`docs/DATA_MODEL.md`](docs/DATA_MODEL.md) — database schema and migrations
+- [`docs/SAFETY_PRIVACY.md`](docs/SAFETY_PRIVACY.md) — safety, privacy, limitations
 
 ## License
 
