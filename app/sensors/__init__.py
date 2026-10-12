@@ -1,6 +1,64 @@
-"""MindMitra v0.1 - Sensors module."""
+"""MindMitra v0.1 - Sensors module.
+
+Data sources and the normalized reading model.
+
+    - ``SensorReading`` / ``SensorSimulator``: synthetic data for
+      pipeline development when hardware is unavailable.
+    - ESP32 ingestion: ``parse_line``, ``SerialSource``,
+      ``IngestionCollector`` and ``RawCsvStore`` collect and persist raw
+      CSV data from live hardware (or a replay file).
+"""
 
 from app.sensors.models import SensorReading
 from app.sensors.simulator import SensorSimulator
+from app.sensors.contract import CONTRACT_VERSION, FIELDS
+from app.sensors.parser import (
+    ParseOutcome,
+    ParseStatus,
+    RawReading,
+    parse_line,
+)
+from app.sensors.sources import (
+    FileSource,
+    IterableSource,
+    ReadingSource,
+    SerialSource,
+    open_source,
+)
+from app.sensors.storage import (
+    ERROR_COLUMNS,
+    READING_COLUMNS,
+    RawCsvStore,
+)
+from app.sensors.collector import (
+    IngestionCollector,
+    SessionSummary,
+    new_session_id,
+)
 
-__all__ = ["SensorReading", "SensorSimulator"]
+__all__ = [
+    # simulator
+    "SensorReading",
+    "SensorSimulator",
+    # contract + parser
+    "CONTRACT_VERSION",
+    "FIELDS",
+    "ParseOutcome",
+    "ParseStatus",
+    "RawReading",
+    "parse_line",
+    # sources
+    "FileSource",
+    "IterableSource",
+    "ReadingSource",
+    "SerialSource",
+    "open_source",
+    # storage
+    "ERROR_COLUMNS",
+    "READING_COLUMNS",
+    "RawCsvStore",
+    # collector
+    "IngestionCollector",
+    "SessionSummary",
+    "new_session_id",
+]

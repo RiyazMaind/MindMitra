@@ -92,6 +92,19 @@ VALID_SCENARIOS = list(SCENARIO_CONFIG.keys())
 RAW_DATA_DIR = "data/raw"
 
 
+# ── Ingestion configuration ─────────────────────────────────────────
+# Host-side collection defaults for the ESP32 CSV stream.  See
+# docs/DATA_CONTRACT.md and app/sensors/ingest.py.
+INGESTION = {
+    "output_dir": RAW_DATA_DIR,
+    "max_valid": None,        # stop after N accepted rows (None = unlimited)
+    "duration_seconds": None,  # stop after N seconds (None = unlimited)
+    "firmware_version": None,  # record with each session when known
+    "device": "ESP32-S3",
+}
+
+
+
 # ── Database configuration ──────────────────────────────────────────
 DATABASE_PATH = "data/mindmitra.db"
 

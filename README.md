@@ -68,6 +68,24 @@ b = SensorSimulator(scenario="baseline", seed=42)
 assert a.generate() == b.generate()
 ```
 
+## ESP32 Data Ingestion
+
+The ingestion pipeline reads the ESP32 combined CSV stream (11 fields — see
+`docs/DATA_CONTRACT.md`), validates each line, stamps it with a host-side UTC
+receive timestamp and session ID, and saves raw values locally. Malformed and
+skipped lines are counted and logged separately.
+
+```bash
+# Live collection from an ESP32 (close the Arduino Serial Monitor first)
+python -m app.sensors.ingest --source serial --port COM3 --duration 180
+
+# Replay a recorded file (no hardware required)
+python -m app.sensors.ingest --source file --file tests/fixtures/esp32_sample.csv
+```
+
+Output goes to `data/raw/<session_id>.csv` (accepted rows, raw values) and
+`data/raw/<session_id>.errors.csv` (rejected/skipped diagnostics).
+
 ## Future Hardware
 
 - **ESP32** microcontroller
@@ -178,6 +196,7 @@ python -m app.main
 - [x] Configuration system implemented
 - [x] Application entry point established
 - [x] Sensor simulator with 5 scenarios
+- [x] ESP32 serial CSV ingestion (parse, validate, timestamp, save raw)
 - [ ] Signal processing (v0.3)
 - [ ] Database schema (v0.4)
 - [ ] Recommendation engine (v0.5)

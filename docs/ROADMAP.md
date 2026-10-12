@@ -11,12 +11,15 @@
 - [ ] Validate GSR electrical range and baseline stability.
 
 ## Phase 2 — Laptop communication
-- [ ] Implement Python serial collector.
-- [ ] Add host receive timestamp and session ID.
-- [ ] Save raw CSV without losing malformed-line diagnostics.
-- [ ] Add sample fixture and parser tests.
+- [x] Implement Python serial collector.
+- [x] Add host receive timestamp and session ID.
+- [x] Save raw CSV without losing malformed-line diagnostics.
+- [x] Add sample fixture and parser tests.
 
 **Exit criteria:** a repeatable 2–5 minute collection with known dropped-row count and reproducible file format.
+
+> Software pipeline implemented in `app/sensors/` (contract, parser, sources, storage, collector, CLI). The exit criteria still require a run against real ESP32 hardware.
+
 
 ## Phase 3 — Signal processing
 - [ ] Validate values, units, missing data, and rail conditions.

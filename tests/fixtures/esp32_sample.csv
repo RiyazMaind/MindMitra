@@ -1,0 +1,9 @@
+# MindMitra ESP32 boot diagnostics
+# This file is a synthetic fixture for parser and ingestion tests.
+time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+32640,118213,69.4,501,-0.40,-4.11,9.24,0.071,0.143,-0.044,10.13
+32660,118450,69.1,505,-0.38,-4.09,9.21,0.070,0.140,-0.045,10.10
+DEBUG: warming up sensors
+32680,118700,nan,509,-0.41,-4.15,9.30,0.072,0.145,-0.043,10.20
+32690,118,69.0,510
+32695,119000,70.2,512,-0.42,-4.20,9.35,0.075,0.150,-0.040,10.25
