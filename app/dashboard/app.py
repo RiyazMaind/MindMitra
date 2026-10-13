@@ -1,9 +1,17 @@
-"""MindMitra live sensor readout (Streamlit entry point).
+"""MindMitra dashboard (Streamlit entry point).
 
-Shows exactly what the ESP32-S3 is sending over USB serial, as it arrives:
-one row per parsed sample in the 11-field contract order.  There are no
-inputs, questions, buttons, or analysis on screen, and no simulation -
-missing or non-finite values are shown as blanks, never as zeros.
+Two tabs:
+
+    - **Guided session** (default): the student says how they feel, starts a
+      session, and is walked through the recommended activity with a timed,
+      on-screen guide (breathing phases animate and count down; other
+      activities step through their instructions), then logs brief feedback.
+      See :mod:`app.dashboard.guided_ui`.
+    - **Live sensor readings**: exactly what the ESP32-S3 is sending over USB
+      serial, as it arrives - one row per parsed sample in the 11-field
+      contract order.  No inputs, questions, buttons, or analysis on screen,
+      and no simulation - missing or non-finite values are shown as blanks,
+      never as zeros.
 
 Reading and rendering are decoupled: a background thread owns the serial
 port and appends parsed rows to a shared buffer, while a Streamlit fragment
@@ -42,6 +50,7 @@ if str(_ROOT) not in sys.path:
 import streamlit as st
 
 from app.config import ESP32, PROJECT_NAME, VERSION
+from app.dashboard.guided_ui import render_guided_session
 from app.sensors.contract import FIELDS
 from app.sensors.parser import ParseStatus, describe_line, parse_line
 from app.sensors.sources import SerialSource
@@ -255,15 +264,26 @@ def _render(reader: _LiveReader) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title=f"{PROJECT_NAME} - Live readings", layout="wide")
-    st.title(f"{PROJECT_NAME} v{VERSION} - Live sensor readings")
+    st.set_page_config(page_title=f"{PROJECT_NAME} v{VERSION}", layout="wide")
+    st.title(f"{PROJECT_NAME} v{VERSION}")
     st.caption(
-        "Exactly what the device sends, as it arrives (newest first). A blank "
-        "cell is a missing/non-finite value (stored as null, never zero). Units "
-        "are uncalibrated; this prototype does not detect or classify stress."
+        "A wellbeing-support prototype, not a medical device. You say how you "
+        "feel; MindMitra suggests and guides an activity, then records your own "
+        "report alongside (never instead of) the sensor readings."
     )
 
-    _render(_reader(_PORT, _BAUD))
+    guided_tab, live_tab = st.tabs(["Guided session", "Live sensor readings"])
+    with guided_tab:
+        render_guided_session()
+    with live_tab:
+        st.subheader("Live sensor readings")
+        st.caption(
+            "Exactly what the device sends, as it arrives (newest first). A "
+            "blank cell is a missing/non-finite value (stored as null, never "
+            "zero). Units are uncalibrated; this prototype does not detect or "
+            "classify stress."
+        )
+        _render(_reader(_PORT, _BAUD))
 
 
 if __name__ == "__main__":

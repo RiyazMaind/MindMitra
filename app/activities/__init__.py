@@ -12,5 +12,23 @@ recommendation and personalization modules.
 """
 
 from app.activities.catalog import Activity, ActivityCatalog, default_catalog
+from app.activities.guide import (
+    GuideStep,
+    GuidedPlan,
+    build_guided_plan,
+    pattern_for,
+    pattern_label,
+    pattern_names,
+)
 
-__all__ = ["Activity", "ActivityCatalog", "default_catalog"]
+__all__ = [
+    "Activity",
+    "ActivityCatalog",
+    "default_catalog",
+    "GuideStep",
+    "GuidedPlan",
+    "build_guided_plan",
+    "pattern_for",
+    "pattern_label",
+    "pattern_names",
+]

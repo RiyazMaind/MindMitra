@@ -39,7 +39,7 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] Configurable needs (`app.config.NEEDS`).
 - [x] Configurable activity catalogue with categories, duration ranges, and safety/accessibility notes.
 - [x] Available-time and preference inputs.
-- [ ] Optional activity timer / guidance UI.
+- [x] Guided activity timer / guidance UI (`app/activities/guide.py` expands activities into timed inhale/hold/exhale or instruction steps).
 
 ## Phase 5 — Rule-based recommendation (Phase A)
 - [x] Filter activities by selected need and available time.
@@ -68,7 +68,7 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] UI-free closed-loop orchestration retained (`app/dashboard/service.py`).
 - [x] Pluggable capture sources (`app/sensors/capture.py`): simulator and real ESP32-S3 USB serial.
 - [ ] Verify `SerialCapture` against a physical ESP32-S3 end-to-end.
-- [ ] Optional: a guided closed-loop UI on top of the live view.
+- [x] Guided closed-loop UI on top of the live view: self-reported feeling -> recommended activity -> timed on-screen guide -> feedback -> logged session (`app/dashboard/guided_ui.py`).
 - [ ] CSV export of session history.
 
 ## Phase 9 — Context features and wearable iteration

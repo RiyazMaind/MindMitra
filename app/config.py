@@ -193,6 +193,22 @@ NEEDS = {
 DEFAULT_NEED = "relaxation"
 
 
+# ── Student feelings (self-reported) ────────────────────────────────
+# A friendlier front door to the needs above: the student picks how they
+# feel right now, and that maps to one of the existing needs.  These are
+# self-reported labels chosen by the student; MindMitra never infers a
+# feeling or a stress level from physiology (docs/SAFETY_PRIVACY.md).
+FEELINGS = {
+    "calm": {"label": "Calm or okay", "need": "relaxation"},
+    "stressed": {"label": "Stressed or tense", "need": "relaxation"},
+    "restless": {"label": "Restless or fidgety", "need": "restless"},
+    "unfocused": {"label": "Unfocused or scattered", "need": "focus"},
+    "tired": {"label": "Tired or low energy", "need": "tiredness"},
+    "overwhelmed": {"label": "Overwhelmed, need a break", "need": "break"},
+}
+DEFAULT_FEELING = "stressed"
+
+
 # ── Activity categories (configurable) ──────────────────────────────
 # Categories are labels for grouping activities; the catalogue itself is
 # defined in ACTIVITIES below and can be extended without code changes.
@@ -344,6 +360,47 @@ ACTIVITIES = [
         "accessibility": "No equipment required.",
     },
 ]
+
+
+# ── Guided session playback (step-by-step, timed guidance) ──────────
+# How an activity becomes a guided, timed session (app/activities/guide.py).
+# Breathing activities expand a pattern of inhale/hold/exhale phases into
+# repeated cycles; other activities split their instruction text into timed
+# steps.  "Patterns" are labelled breathing paces the UI can offer, and
+# "activity_patterns" sets which pace each breathing activity defaults to.
+GUIDED = {
+    "countdown_seconds": 3,  # "get ready" lead-in before the first step
+    "default_pattern": "box",
+    "patterns": {
+        "box": {
+            "label": "Box breathing (4-4-4-4)",
+            "phases": [
+                {"kind": "inhale", "label": "Breathe in", "seconds": 4},
+                {"kind": "hold", "label": "Hold", "seconds": 4},
+                {"kind": "exhale", "label": "Breathe out", "seconds": 4},
+                {"kind": "hold", "label": "Hold", "seconds": 4},
+            ],
+        },
+        "calm": {
+            "label": "Calm breathing (4 in / 6 out)",
+            "phases": [
+                {"kind": "inhale", "label": "Breathe in", "seconds": 4},
+                {"kind": "exhale", "label": "Breathe out", "seconds": 6},
+            ],
+        },
+        "quick": {
+            "label": "Quick breathing (2 in / 2 out)",
+            "phases": [
+                {"kind": "inhale", "label": "Breathe in", "seconds": 2},
+                {"kind": "exhale", "label": "Breathe out", "seconds": 2},
+            ],
+        },
+    },
+    "activity_patterns": {
+        "box_breathing": "box",
+        "slow_breathing": "calm",
+    },
+}
 
 
 # ── Recommendation engine (Phase A rules / Phase B personalization) ──
