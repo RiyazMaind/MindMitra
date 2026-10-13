@@ -9,9 +9,18 @@ Two tabs:
       See :mod:`app.dashboard.guided_ui`.
     - **Live sensor readings**: exactly what the ESP32-S3 is sending over USB
       serial, as it arrives - one row per parsed sample in the 11-field
-      contract order.  No inputs, questions, buttons, or analysis on screen,
-      and no simulation - missing or non-finite values are shown as blanks,
-      never as zeros.
+      contract order.  No questions, buttons, or analysis on screen - missing
+      or non-finite values are shown as blanks, never as zeros.
+    - **Activity banner** (top of the page): steps counted and stillness
+      measured from the accelerometer magnitude while a live stream flows.
+      After a configurable silent period the dashboard gently suggests
+      standing up and taking a short walk.  See
+      :mod:`app.dashboard.activity_tracker`.
+
+The sidebar picks the live data source: a built-in simulator (demo scenes,
+including walking, so steps can be exercised without hardware) or the real
+serial port.  Steps and stillness are approximate engineering defaults, not
+a medical or sport tracker.
 
 Reading and rendering are decoupled: a background thread owns the serial
 port and appends parsed rows to a shared buffer, while a Streamlit fragment
@@ -49,20 +58,39 @@ if str(_ROOT) not in sys.path:
 
 import streamlit as st
 
-from app.config import ESP32, PROJECT_NAME, VERSION
+from app.config import ACTIVITY_TRACKING, ESP32, PROJECT_NAME, SENSOR_SOURCE, VERSION
+from app.dashboard.activity_tracker import ActivityTracker, format_duration
 from app.dashboard.guided_ui import render_guided_session
 from app.sensors.contract import FIELDS
 from app.sensors.parser import ParseStatus, describe_line, parse_line
-from app.sensors.sources import SerialSource
+from app.sensors.sources import SerialSource, SimulatedSource
 
 _MAX_ROWS = 200
 _REFRESH_SECONDS = 0.5
 _RECONNECT_SECONDS = 3.0
 _STALE_SECONDS = 10.0
 _RATE_WINDOW_SECONDS = 5.0
+_SIM_RATE = 25
+_SIM_SEED = 7
+_DEMO_MODES = {
+    "Mixed (sitting & walking)": "mixed",
+    "Sitting still (baseline)": "sitting",
+    "Walking around": "walking",
+}
 
 _PORT = os.environ.get("MINDMITRA_PORT", ESP32["port"])
 _BAUD = int(os.environ.get("MINDMITRA_BAUD", ESP32["baud_rate"]))
+
+
+def _sedentary_warn_seconds() -> float:
+    """30 min by default; ``MINDMITRA_SEDENTARY_MINUTES`` overrides for demos."""
+    minutes = os.environ.get("MINDMITRA_SEDENTARY_MINUTES")
+    if minutes:
+        try:
+            return max(60.0, float(minutes) * 60.0)
+        except ValueError:
+            pass
+    return float(ACTIVITY_TRACKING.get("sedentary_warn_seconds", 1800))
 
 
 def _row(reading) -> dict:
@@ -95,9 +123,22 @@ def _markdown_table(rows) -> str:
 class _LiveReader:
     """Owns the serial port on a background thread and buffers parsed rows."""
 
-    def __init__(self, port: str, baud_rate: int) -> None:
+    def __init__(
+        self,
+        port: str,
+        baud_rate: int,
+        *,
+        source_kind: str = "serial",
+        sim_mode: str = "mixed",
+        sim_rate: int = _SIM_RATE,
+        sim_seed: int = _SIM_SEED,
+    ) -> None:
         self.port = port
         self.baud_rate = baud_rate
+        self.source_kind = source_kind
+        self.sim_mode = sim_mode
+        self.sim_rate = sim_rate
+        self.sim_seed = sim_seed
         self._lock = threading.Lock()
         self._rows: deque = deque(maxlen=_MAX_ROWS)
         self._counts = {"rows": 0, "skipped": 0, "malformed": 0, "wrong": 0}
@@ -110,6 +151,7 @@ class _LiveReader:
         self._recent: deque = deque(maxlen=4096)
         self._rejected: deque = deque(maxlen=20)
         self._reconnects = 0
+        self.tracker = ActivityTracker()
         self._thread = threading.Thread(target=self._run, name="mindmitra-live", daemon=True)
         self._stop = threading.Event()
 
@@ -139,6 +181,7 @@ class _LiveReader:
                 "opened_ago": (
                     None if self._opened_at is None else now - self._opened_at
                 ),
+                "activity": self.tracker.summary(now),
             }
 
     def close(self) -> None:
@@ -158,6 +201,7 @@ class _LiveReader:
                 self._rows.append(_row(outcome.reading))
                 self._recent.append(now)
                 self._counts["rows"] += 1
+                self.tracker.feed(outcome.reading, now=now)
             elif outcome.status == ParseStatus.WRONG_FIELD_COUNT:
                 self._counts["wrong"] += 1
                 self._rejected.append(describe_line(outcome.raw_line))
@@ -171,17 +215,30 @@ class _LiveReader:
         while not self._stop.is_set():
             source = None
             try:
-                self._set(
-                    status=(
-                        f"Connected to {self.port} at {self.baud_rate} baud. "
-                        "Waiting for data..."
-                    ),
-                    error=None,
-                )
-                with self._lock:
-                    self._opened_at = time.monotonic()
-                    self._last_line_at = None
-                source = SerialSource(self.port, baud_rate=self.baud_rate, timeout=1.0)
+                if self.source_kind == "simulated":
+                    placeholder = f"simulator ('{self.sim_mode}' mode)"
+                    self._set(status=f"Connected to the {placeholder}...", error=None)
+                    with self._lock:
+                        self._opened_at = time.monotonic()
+                        self._last_line_at = None
+                        self.tracker.reset()
+                    source = SimulatedSource(
+                        self.sim_mode,
+                        sampling_rate_hz=self.sim_rate,
+                        seed=self.sim_seed,
+                    )
+                else:
+                    self._set(
+                        status=(
+                            f"Connected to {self.port} at {self.baud_rate} baud. "
+                            "Waiting for data..."
+                        ),
+                        error=None,
+                    )
+                    with self._lock:
+                        self._opened_at = time.monotonic()
+                        self._last_line_at = None
+                    source = SerialSource(self.port, baud_rate=self.baud_rate, timeout=1.0)
                 while not self._stop.is_set():
                     line = source.readline()
                     if line is None:
@@ -201,12 +258,17 @@ class _LiveReader:
                     outcome = parse_line(line, session_id="live", device="ESP32-S3")
                     self._record(outcome)
                     if outcome.status in (ParseStatus.OK, ParseStatus.HEADER):
-                        self._set(
-                            status=(
-                                f"Live from {self.port} at {self.baud_rate} baud."
-                            ),
-                            error=None,
-                        )
+                        if self.source_kind == "simulated":
+                            self._set(
+                                status=f"Live from the {placeholder}.", error=None
+                            )
+                        else:
+                            self._set(
+                                status=(
+                                    f"Live from {self.port} at {self.baud_rate} baud."
+                                ),
+                                error=None,
+                            )
             except Exception as exc:
                 self._set(
                     status=f"Serial error; retrying in {_RECONNECT_SECONDS:.0f}s",
@@ -224,10 +286,136 @@ class _LiveReader:
                 time.sleep(_RECONNECT_SECONDS)
 
 
+class _LiveReaderPool:
+    """Owns the single live reader and swaps sources without leaking threads.
+
+    The top-level script re-executes on every Streamlit rerun, so a module
+    global would rebuild (and leak) a reader each time.  This pool therefore
+    lives inside a ``st.cache_resource`` slot (like the original reader) and
+    keeps at most one child thread: switching the live data source closes the
+    current reader before starting its replacement, so the serial port never
+    stays locked and no read thread piles up per interaction.
+    """
+
+    def __init__(self, port: str, baud_rate: int) -> None:
+        self.port = port
+        self.baud_rate = baud_rate
+        self._lock = threading.RLock()
+        self._reader: _LiveReader | None = None
+        self._key: tuple | None = None
+
+    def get(self, key: tuple, make) -> _LiveReader:
+        """Return the reader matching ``key``, replacing/restarting as needed."""
+        with self._lock:
+            current = self._reader
+            if (
+                current is not None
+                and self._key == key
+                and current._thread.is_alive()
+            ):
+                return current
+            if current is not None:
+                current.close()
+                current._thread.join(timeout=2.0)
+            reader = make()
+            self._reader = reader
+            self._key = key
+            reader.start()
+            return reader
+
+
 @st.cache_resource(show_spinner=False)
-def _reader(port: str, baud_rate: int) -> _LiveReader:
-    """One shared reader per (port, baud) for the life of the server process."""
-    return _LiveReader(port, baud_rate).start()
+def _pool(port: str, baud_rate: int) -> _LiveReaderPool:
+    """One reader pool per (port, baud) for the life of the server process."""
+    return _LiveReaderPool(port, baud_rate)
+
+
+def _choose_source() -> str:
+    """Sidebar controls for the live data source (simulator or real serial)."""
+    st.sidebar.header("Live data")
+    using_serial = SENSOR_SOURCE == "esp32"
+    labels = ["Simulator (demo)", "Serial (ESP32)"]
+    choice = st.sidebar.radio(
+        "Source",
+        labels,
+        index=1 if using_serial else 0,
+        help=(
+            "Simulator streams a synthetic device feed so the dashboard works "
+            "without hardware. Serial reads the real ESP32-S3."
+        ),
+    )
+    if choice == "Serial (ESP32)":
+        st.sidebar.caption(f"{_PORT} at {_BAUD} baud.")
+        return "serial"
+    mode_label = st.sidebar.radio("Simulator scene", list(_DEMO_MODES), index=0)
+    return "simulated:" + _DEMO_MODES[mode_label]
+
+
+def _reader_for(choice: str) -> _LiveReader:
+    if choice.startswith("simulated:"):
+        mode = choice.split(":", 1)[1]
+        key = ("simulated", mode, _SIM_RATE, _SIM_SEED)
+        return _pool(_PORT, _BAUD).get(
+            key,
+            lambda: _LiveReader(
+                _PORT,
+                _BAUD,
+                source_kind="simulated",
+                sim_mode=mode,
+                sim_rate=_SIM_RATE,
+                sim_seed=_SIM_SEED,
+            ),
+        )
+    key = ("serial", _PORT, _BAUD)
+    return _pool(_PORT, _BAUD).get(
+        key,
+        lambda: _LiveReader(_PORT, _BAUD, source_kind="serial"),
+    )
+
+
+@st.fragment(run_every=_REFRESH_SECONDS)
+def _render_activity_banner(reader: _LiveReader) -> None:
+    """Steps + stillness summary at the top of the page, with a walk nudge.
+
+    A fragment (like the live table) so it keeps ticking while the page sits
+    idle - a reminder to stand up must appear without any interaction.
+    """
+    warn_seconds = _sedentary_warn_seconds()
+    snap = reader.snapshot()
+    activity = snap["activity"]
+    age = snap["last_line_ago"]
+
+    if age is None or (snap["error"] and age is None):
+        st.caption(
+            "Activity (steps / stillness) appears once live sensor data starts "
+            "arriving..."
+        )
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Steps", f"{activity.steps}")
+    c2.metric("Currently", "Moving" if activity.moving else "Sitting still")
+    c3.metric("Still for", format_duration(activity.sedentary_seconds))
+    c4.metric("Last movement", format_duration(activity.last_movement_seconds_ago))
+    st.caption(
+        "Steps are from the accelerometer magnitude (approx, engineering "
+        "defaults, not a medical or sport tracker)."
+    )
+
+    still = activity.sedentary_seconds
+    if still is None:
+        return
+    if still >= warn_seconds:
+        st.warning(
+            f"You have been sitting still for {format_duration(still)}. "
+            "Stand up and take a short walk around - a minute is enough. "
+            "MindMitra will keep counting when you are back."
+        )
+    elif still >= warn_seconds * 0.8:
+        st.info(
+            f"You have been still for {format_duration(still)} - a brief walk "
+            "break is coming up in a little bit."
+        )
 
 
 @st.fragment(run_every=_REFRESH_SECONDS)
@@ -272,6 +460,12 @@ def main() -> None:
         "report alongside (never instead of) the sensor readings."
     )
 
+    source_choice = _choose_source()
+    reader = _reader_for(source_choice)
+
+    st.subheader("Activity")
+    _render_activity_banner(reader)
+
     guided_tab, live_tab = st.tabs(["Guided session", "Live sensor readings"])
     with guided_tab:
         render_guided_session()
@@ -281,9 +475,16 @@ def main() -> None:
             "Exactly what the device sends, as it arrives (newest first). A "
             "blank cell is a missing/non-finite value (stored as null, never "
             "zero). Units are uncalibrated; this prototype does not detect or "
-            "classify stress."
+            "classify stress. "
+            "Source: "
+            + (
+                f"simulator demo, '{source_choice.split(':', 1)[1]}' scene"
+                if source_choice.startswith("simulated:")
+                else f"serial port {_PORT} at {_BAUD} baud"
+            )
+            + "."
         )
-        _render(_reader(_PORT, _BAUD))
+        _render(reader)
 
 
 if __name__ == "__main__":

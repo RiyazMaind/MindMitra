@@ -75,7 +75,7 @@ readings = sim.generate(duration_seconds=60)
 sim.save_csv(readings, "baseline_60s.csv")
 ```
 
-Scenarios (`baseline`, `normal`, `elevated`, `relaxation`, `motion_artifact`) are **software test signals, not medically accurate physiology**.
+Scenarios (`baseline`, `normal`, `elevated`, `relaxation`, `motion_artifact`, `walking`) are **software test signals, not medically accurate physiology**. `walking` adds a step-like accelerometer gait so the dashboard's steps/stillness tracker can be exercised.
 
 ### ESP32 data ingestion
 
@@ -148,9 +148,22 @@ Each session records the anonymous student id, session id and timestamps, select
 
 ### Local dashboard (Streamlit)
 
-A live readout of the raw ESP32-S3 serial stream. It shows exactly what the
-device sends, row by row, with no inputs or analysis on screen: a blank cell is
-a missing/non-finite value (stored as null, never zero).
+The dashboard opens on a **Guided session** tab: the student says how they feel,
+MindMitra suggests an activity, walks them through a timed on-screen guide
+(breathing phases count down), and logs brief feedback. A second **Live sensor
+readings** tab shows exactly what the device sends, row by row (a blank cell is
+a missing/non-finite value, stored as null, never zero).
+
+An **Activity** strip at the top of the page counts steps and measures how long
+the student has been still, both derived from the live accelerometer magnitude.
+After a configurable quiet period (30 minutes by default) it suggests standing
+up and taking a short walk. These are approximate engineering defaults, not a
+medical or sport tracker.
+
+The sidebar picks the live data source: the built-in **simulator** (demo scenes
+- mixed, sitting, or walking - so the page works and steps can be exercised
+without hardware) or the real **serial** port. Only the source you select feeds
+the readout; when serial is selected, no simulated values are mixed in.
 
 ```bash
 pip install -r requirements.txt
@@ -162,9 +175,8 @@ python -m app.dashboard
 The port and baud rate come from `app.config.ESP32` (default port `COM6`,
 `115200` baud); override them without touching the UI via the `MINDMITRA_PORT`
 and `MINDMITRA_BAUD` environment variables. Readings are parsed exactly as sent
-(see `docs/DATA_CONTRACT.md`); no simulated values are mixed in. If the device
-disconnects, the view reports the error and reconnects rather than inventing
-values.
+(see `docs/DATA_CONTRACT.md`). If the device disconnects, the view reports the
+error and reconnects rather than inventing values.
 
 The closed-loop orchestration (recommendation, response analysis, personalization,
 history) still lives in the UI-free `app/dashboard/service.py` and the Python API
@@ -204,7 +216,7 @@ There is no lint/type-check configuration in the repository; `pytest` is the ver
 ## Current status
 
 - [x] Project structure and centralized configuration
-- [x] Sensor simulator with 5 scenarios
+- [x] Sensor simulator with 6 scenarios
 - [x] ESP32 serial CSV ingestion (parse, validate, timestamp, save raw)
 - [x] Sensor data quality & validation (ranges, missing, stale, motion)
 - [x] Windowed feature extraction (HR, GSR, accel, gyro, quality)

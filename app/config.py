@@ -82,6 +82,14 @@ SCENARIO_CONFIG = {
         "motion_mean": 0.80,
         "motion_noise_std": 0.40,
     },
+    "walking": {
+        "hr_mean": 92.0,
+        "hr_noise_std": 2.5,
+        "gsr_mean": 6.0,
+        "gsr_noise_std": 0.5,
+        "motion_mean": 1.0,
+        "motion_noise_std": 0.25,
+    },
 }
 
 # List of valid scenario names (convenience)
@@ -176,6 +184,30 @@ FEATURES = {
     "max_rail_fraction": 0.2,      # above -> GSR features unreliable
     "movement_std_threshold": 0.5,  # accel magnitude std above = moving
     "version": "features-v1",
+}
+
+
+# ── Activity tracking (steps + stillness, dashboard) ─────────────────
+# A lightweight, approximate live tracker driven by the accelerometer
+# magnitude (app/dashboard/activity_tracker.py).  Thresholds are
+# engineering defaults, not validated biomechanics:
+#
+#     - deviation   = |accel_magnitude - gravity_reference| (m/s^2)
+#     - "moving"    when deviation exceeds movement_threshold
+#     - a "step"    counted on a rising edge crossing step_threshold,
+#                    clamped by step_min_interval_seconds (cadence cap)
+#     - "still for" the continuous time since the last movement was seen;
+#       once it passes sedentary_warn_seconds the dashboard suggests a
+#       short walk
+#
+# Any threshold can be overridden without touching code.
+ACTIVITY_TRACKING = {
+    "gravity_reference": 9.81,
+    "movement_threshold": 0.4,       # m/s^2 deviation = moving
+    "step_threshold": 1.1,           # m/s^2 deviation = a step's rising peak
+    "step_min_interval_seconds": 0.28,  # cadence cap (~214 steps/min max)
+    "moving_window_seconds": 8.0,    # still "moving" this long after last motion
+    "sedentary_warn_seconds": 1800,  # remind to take a walk after 30 min still
 }
 
 

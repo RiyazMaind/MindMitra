@@ -64,7 +64,9 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] SQLite schema with additive, versioned migrations.
 - [x] Session recommendation/response/feature-window logging.
 - [x] Seed the activity catalogue.
-- [x] Live raw-readings dashboard (`app/dashboard/app.py`): shows the device stream exactly as received, no on-screen inputs.
+- [x] Live raw-readings dashboard (`app/dashboard/app.py`): shows the device stream exactly as received, with a sidebar selector for the data source (simulator demo scenes or real serial).
+- [x] Steps counter and stillness tracker with a "take a short walk" reminder after a configurable quiet period (`app/dashboard/activity_tracker.py`).
+- [x] Streaming simulator source with sitting/walking/mixed demo scenes (`app/sensors/sources.py`), so steps and stillness can be exercised without hardware.
 - [x] UI-free closed-loop orchestration retained (`app/dashboard/service.py`).
 - [x] Pluggable capture sources (`app/sensors/capture.py`): simulator and real ESP32-S3 USB serial.
 - [ ] Verify `SerialCapture` against a physical ESP32-S3 end-to-end.

@@ -12,7 +12,9 @@ touching the parser, storage, or collector.
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from typing import Iterable, Iterator, Optional
 
 
@@ -154,6 +156,90 @@ class SerialSource(ReadingSource):
             self._serial = None
 
 
+class SimulatedSource(ReadingSource):
+    """Streams synthetic ESP32-contract lines in real time (dashboard demo).
+
+    One line is emitted roughly every ``1 / sampling_rate_hz`` seconds, so
+    the dashboard behaves as if a device were connected.  ``mode`` chooses
+    the simulated activity so the live activity tracker (steps / stillness)
+    has a plausible signal to measure:
+
+        - ``"mixed"``   : alternates sitting and walking phases,
+        - ``"walking"`` : a continuous walking gait,
+        - ``"sitting"`` : a near-stationary baseline.
+
+    Values come from the shared :class:`~app.sensors.simulator.SensorSimulator`
+    scenarios, so this feed is consistent with the rest of the simulator
+    (provisional, software-test data - docs/DATA_CONTRACT.md).
+    """
+
+    def __init__(
+        self,
+        mode: str = "mixed",
+        *,
+        sampling_rate_hz: int = 25,
+        seed: Optional[int] = 7,
+        sitting_seconds: float = 60.0,
+        walking_seconds: float = 30.0,
+    ) -> None:
+        if mode not in ("mixed", "walking", "sitting"):
+            raise ValueError(f"Unknown simulator mode: {mode!r}")
+        from app.sensors.simulated import raw_reading_to_line, to_raw_readings
+        from app.sensors.simulator import SensorSimulator
+
+        self._raw_reading_to_line = raw_reading_to_line
+        self._to_raw_readings = to_raw_readings
+
+        self.mode = mode
+        self.sampling_rate_hz = int(max(sampling_rate_hz, 1))
+        self.seed = seed
+        self.sitting_seconds = float(sitting_seconds)
+        self.walking_seconds = float(walking_seconds)
+        self._closed = False
+        self._index = 0
+        self._zero = time.monotonic()
+        self._sims = {
+            "baseline": SensorSimulator(
+                "baseline", seed=seed, sampling_rate_hz=self.sampling_rate_hz
+            ),
+            "walking": SensorSimulator(
+                "walking", seed=seed, sampling_rate_hz=self.sampling_rate_hz
+            ),
+        }
+
+    def _scenario_for(self, elapsed: float) -> str:
+        if self.mode == "walking":
+            return "walking"
+        if self.mode == "sitting":
+            return "baseline"
+        cycle = self.sitting_seconds + self.walking_seconds
+        phase = elapsed % cycle if cycle > 0 else 0.0
+        return "walking" if phase >= self.sitting_seconds else "baseline"
+
+    def readline(self) -> Optional[str]:
+        if self._closed:
+            return None
+        time.sleep(1.0 / self.sampling_rate_hz)
+        if self._closed:
+            return None
+        elapsed = time.monotonic() - self._zero
+        scenario = self._scenario_for(elapsed)
+        sample = self._sims[scenario].generate_one(
+            datetime.now(timezone.utc), index=self._index
+        )
+        raw = self._to_raw_readings(
+            [sample],
+            session_id="live-sim",
+            start_time_ms=int(round(self._index * 1000.0 / self.sampling_rate_hz)),
+            device="Simulator",
+        )[0]
+        self._index += 1
+        return self._raw_reading_to_line(raw) + "\n"
+
+    def close(self) -> None:
+        self._closed = True
+
+
 def open_source(kind: str, **kwargs) -> ReadingSource:
     """Build a ReadingSource from a transport name and options."""
     kind = (kind or "").lower()
@@ -167,5 +253,11 @@ def open_source(kind: str, **kwargs) -> ReadingSource:
             baud_rate=kwargs.get("baud_rate", 115200),
             timeout=kwargs.get("timeout", 1.0),
             serial_factory=kwargs.get("serial_factory"),
+        )
+    if kind == "simulated":
+        return SimulatedSource(
+            kwargs.get("mode", "mixed"),
+            sampling_rate_hz=kwargs.get("sampling_rate_hz", 25),
+            seed=kwargs.get("seed", 7),
         )
     raise ValueError(f"Unknown source kind: {kind!r}")

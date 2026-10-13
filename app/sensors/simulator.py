@@ -109,11 +109,18 @@ class SensorSimulator:
 
         return readings
 
-    def generate_one(self, timestamp: Optional[datetime] = None) -> SensorReading:
-        """Generate a single sensor reading."""
+    def generate_one(
+        self, timestamp: Optional[datetime] = None, index: int = 0
+    ) -> SensorReading:
+        """Generate a single sensor reading.
+
+        ``index`` advances the synthetic sample counter so time-varying
+        scenarios (e.g. a walking gait) keep their phase continuous between
+        calls, which a live/streaming feed needs.
+        """
         if timestamp is None:
             timestamp = datetime.now()
-        return self._generate_reading(timestamp, 0, 1)
+        return self._generate_reading(timestamp, index, 1)
 
     # ── CSV export ───────────────────────────────────────────────────
 
@@ -179,13 +186,23 @@ class SensorSimulator:
             gsr += self._spike(magnitude=2.0, chance=0.10)
 
         # ── motion ───────────────────────────────────────────────────
-        motion = self._vary(p["motion_mean"], p["motion_noise_std"])
-        motion = max(0.0, motion)  # motion is a magnitude
+        if self.scenario == "walking":
+            # Step-like gait: a smooth oscillation between 0 and ~2x
+            # amplitude so accelerometer magnitude rises and falls once per
+            # step (~1.6 steps/s).  Adding a little noise keeps it believable.
+            gait_hz = 1.6
+            amplitude = 1.2
+            t_sec = index / max(self.sampling_rate_hz, 1)
+            wave = 0.5 * (1.0 + math.sin(2.0 * math.pi * gait_hz * t_sec))
+            motion = max(0.0, amplitude * wave + self._vary(0.0, 0.05))
+        else:
+            motion = self._vary(p["motion_mean"], p["motion_noise_std"])
+            motion = max(0.0, motion)  # motion is a magnitude
 
-        if self.scenario == "motion_artifact":
-            # Frequent large bursts
-            motion += self._spike(magnitude=1.5, chance=0.25)
-            motion = max(0.0, motion)
+            if self.scenario == "motion_artifact":
+                # Frequent large bursts
+                motion += self._spike(magnitude=1.5, chance=0.25)
+                motion = max(0.0, motion)
 
         return SensorReading(
             timestamp=t,

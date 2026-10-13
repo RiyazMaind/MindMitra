@@ -126,3 +126,32 @@ def simulate_raw_readings(
         device=device,
         firmware_version=firmware_version,
     )
+
+
+def raw_reading_to_line(reading: RawReading) -> str:
+    """Serialise a :class:`RawReading` back to the 11-field CSV contract.
+
+    The inverse of :func:`app.sensors.parser.parse_line`, used to feed the
+    dashboard's parser with a synthetic stream.  ``None`` fields are emitted
+    as empty (one way to represent "missing"), never as zeros.
+    """
+    def _fmt(value, decimals: int) -> str:
+        if value is None:
+            return ""
+        return f"{float(value):.{decimals}f}"
+
+    return ",".join(
+        [
+            str(int(reading.time_ms)),
+            str(int(reading.ir)),
+            _fmt(reading.bpm, 2),
+            str(int(reading.gsr_adc)),
+            _fmt(reading.ax, 4),
+            _fmt(reading.ay, 4),
+            _fmt(reading.az, 4),
+            _fmt(reading.gx, 3),
+            _fmt(reading.gy, 3),
+            _fmt(reading.gz, 3),
+            _fmt(reading.accel_magnitude, 4),
+        ]
+    )
