@@ -90,6 +90,17 @@ SCENARIO_CONFIG = {
         "motion_mean": 1.0,
         "motion_noise_std": 0.25,
     },
+    # Sitting at a desk with brief hand/wrist bursts (typing, occasional
+    # gesture) between quiet periods - the scene the study-session timer
+    # must NOT mistake for sustained activity.
+    "typing": {
+        "hr_mean": 72.0,
+        "hr_noise_std": 1.5,
+        "gsr_mean": 5.0,
+        "gsr_noise_std": 0.3,
+        "motion_mean": 0.05,
+        "motion_noise_std": 0.02,
+    },
 }
 
 # List of valid scenario names (convenience)
@@ -187,27 +198,73 @@ FEATURES = {
 }
 
 
-# ── Activity tracking (steps + stillness, dashboard) ─────────────────
-# A lightweight, approximate live tracker driven by the accelerometer
-# magnitude (app/dashboard/activity_tracker.py).  Thresholds are
-# engineering defaults, not validated biomechanics:
+# ── Activity tracking (steps, dashboard) ────────────────────────────
+# A lightweight, approximate live *step* counter driven by the
+# accelerometer magnitude (app/dashboard/activity_tracker.py).
+# Thresholds are engineering defaults, not validated biomechanics:
 #
 #     - deviation   = |accel_magnitude - gravity_reference| (m/s^2)
-#     - "moving"    when deviation exceeds movement_threshold
 #     - a "step"    counted on a rising edge crossing step_threshold,
 #                    clamped by step_min_interval_seconds (cadence cap)
-#     - "still for" the continuous time since the last movement was seen;
-#       once it passes sedentary_warn_seconds the dashboard suggests a
-#       short walk
+#
+# Minor/short movements (e.g. small hand gestures while sitting) are
+# ignored: motion must persist for movement_min_duration_seconds (brief
+# dips up to movement_gap_seconds don't break it) before a rising edge
+# can produce a step.  Set movement_min_duration_seconds to 0 to
+# disable the debounce.
+#
+# Sitting/study-session timing and the movement states that drive it
+# live in MOVEMENT below (app/processing/movement.py), not here.
 #
 # Any threshold can be overridden without touching code.
 ACTIVITY_TRACKING = {
     "gravity_reference": 9.81,
-    "movement_threshold": 0.4,       # m/s^2 deviation = moving
+    "movement_threshold": 0.4,       # m/s^2 deviation = moving (step gate)
     "step_threshold": 1.1,           # m/s^2 deviation = a step's rising peak
     "step_min_interval_seconds": 0.28,  # cadence cap (~214 steps/min max)
-    "moving_window_seconds": 8.0,    # still "moving" this long after last motion
-    "sedentary_warn_seconds": 1800,  # remind to take a walk after 30 min still
+    "movement_min_duration_seconds": 1.5,  # motion must last this long to count
+    "movement_gap_seconds": 0.5,     # dips this short don't break the motion streak
+}
+
+
+# ── Movement classification + study-session timer ───────────────────
+# Thresholds and timings for app/processing/movement.py (rolling-window
+# movement states) and the study-session break reminder that consumes
+# them (app/dashboard/study_session.py).
+#
+# These are PROVISIONAL engineering defaults, not validated
+# biomechanics: every threshold must be calibrated against recorded
+# sensor data from the actual device and wrist placement before the
+# classification is trusted (docs/MOVEMENT_SESSION.md documents the
+# calibration procedure).  Units: seconds unless noted, m/s^2 for
+# dynamic-acceleration thresholds, rad/s for gyro.
+MOVEMENT = {
+    # ── signal conditioning ──
+    "gravity_reference": 9.81,       # m/s^2 fallback when no accel yet
+    "gravity_time_constant": 2.0,    # s, EMA time constant for gravity estimate
+    # ── rolling windows ──
+    "window_seconds": 30.0,          # feature window length (initial: 30 s)
+    "evaluation_step_seconds": 30.0, # cadence of window evaluation; equals
+                                     # window => disjoint windows (clean
+                                     # consecutive-window confirmation)
+    "expected_rate_hz": 25.0,        # firmware SAMPLE_RATE_HZ (coverage math)
+    "min_samples": 10,               # min samples in a window to judge it
+    "min_coverage": 0.5,             # min valid-sample coverage of a window
+    # ── window classification thresholds (CALIBRATE) ──
+    "sample_active_threshold": 0.6,      # m/s^2 dynamic magnitude = active sample
+    "intensity_threshold": 0.8,          # m/s^2 mean dynamic magnitude per window
+    "active_fraction_min": 0.30,         # min share of active samples per window
+    "gyro_active_threshold": 0.5,        # rad/s gyro magnitude = active sample
+    "gyro_fraction_min": 0.30,           # min share of active gyro samples
+    # ── confirmation & hysteresis ──
+    "confirm_windows": 2,            # consecutive ACTIVE -> SUSTAINED_ACTIVITY
+    "release_windows": 2,            # consecutive LOW -> leave current state
+    # ── data status ──
+    "stale_after_seconds": 5.0,      # no samples for this long => STALE;
+                                     # a gap this long also invalidates the
+                                     # in-progress window evidence
+    # ── study-session break reminder ──
+    "break_reminder_seconds": 2700.0,  # 45 minutes of continuous session
 }
 
 

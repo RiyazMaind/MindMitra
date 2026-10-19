@@ -32,6 +32,7 @@
 - Estimate stationary gravity magnitude as a sanity check; expected magnitude is near 9.81 m/s² when stationary.
 - Estimate gyroscope bias during a stationary calibration window.
 - Current board identity is unresolved (`WHO_AM_I = 0x70`), so register map and scales are provisional. Confirm exact chip/configuration before using these values as validated physical units.
+- Live-stream movement classification (rolling-window states, study-session timer, break reminders) is implemented separately in `app/processing/movement.py`; see docs/MOVEMENT_SESSION.md for its algorithm, thresholds, and calibration needs. It consumes the same accelerometer/gyroscope fields and is deliberately kept out of stress/arousal scoring.
 
 ## Window features (implemented)
 

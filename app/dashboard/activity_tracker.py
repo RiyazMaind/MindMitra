@@ -1,29 +1,35 @@
-"""Live activity tracking (steps counted + stillness) for the dashboard.
+"""Live activity tracking (steps + movement state + study session).
 
 A small, UI-free tracker that consumes accepted
 :class:`~app.sensors.parser.RawReading` objects from the live sensor stream:
 
-    feed(reading)  -> update steps / last-movement state
+    feed(reading)  -> update steps, movement classification, session timer
     summary()      -> a snapshot for the UI
 
-Motion thresholds (``app.config.ACTIVITY_TRACKING``), all in m/s^2:
+It composes three pieces:
 
-    deviation = |accel_magnitude - gravity_reference|
+    - a debounced **step counter** (rising edge over the accelerometer
+      magnitude, config ``ACTIVITY_TRACKING``) - unchanged behaviour;
+    - :class:`app.processing.movement.MovementClassifier`, which turns
+      the accelerometer/gyroscope stream into rolling-window movement
+      states (``LOW_MOVEMENT`` / ``BRIEF_MOVEMENT`` /
+      ``SUSTAINED_ACTIVITY`` / ``UNKNOWN``, config ``MOVEMENT``);
+    - :class:`app.dashboard.study_session.StudySession`, the continuous
+      study-session timer: it accumulates across brief movements, resets
+      only on confirmed sustained activity, holds while sensor data is
+      missing/stale, and fires one break reminder per interval
+      (45 minutes by default).
 
-    - a deviation >= ``movement_threshold`` counts as *moving*,
-    - a *step* is counted on a rising edge that crosses ``step_threshold``,
-      clamped by ``step_min_interval_seconds`` (a cadence cap),
-    - continuous stillness since the last movement is reported; once it
-      exceeds ``sedentary_warn_seconds`` the dashboard suggests a walk.
-
-This is approximate engineering for a wellbeing prototype, not validated
-biomechanics.  Steps and stillness are only meaningful while the
-accelerometer stream is flowing and the device is being worn; missing
-accel values are ignored rather than treated as "still".
+Motion classification describes *motion only*.  Sitting posture cannot be
+confirmed from a wrist sensor, so ``sedentary_seconds`` is a
+**study-session** duration (``posture_confirmed`` is always False), and
+movement is never used as evidence of physiological arousal or stress
+(docs/MOVEMENT_SESSION.md).  Missing accel values are ignored rather
+than treated as "still".
 
 This module imports no UI toolkit so it can be unit-tested and reused
-outside Streamlit.  Callers should hold their own lock around ``feed`` and
-``summary`` (the live reader already serialises its state behind one).
+outside Streamlit.  Callers should hold their own lock around ``feed``
+and ``summary`` (the live reader already serialises its state behind one).
 """
 
 from __future__ import annotations
@@ -32,9 +38,18 @@ import time
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from app.config import ACTIVITY_TRACKING
+from app.config import ACTIVITY_TRACKING, MOVEMENT
+from app.dashboard.study_session import StudySession
+from app.processing.movement import (
+    DataStatus,
+    MovementClassifier,
+    MovementState,
+    WindowFeatures,
+)
 
 __all__ = ["ActivitySummary", "ActivityTracker", "format_duration"]
+
+_TRACKING_STATES = (MovementState.LOW_MOVEMENT, MovementState.BRIEF_MOVEMENT)
 
 
 @dataclass(frozen=True)
@@ -44,17 +59,24 @@ class ActivitySummary:
     steps: int
     moving: bool
     last_movement_seconds_ago: Optional[float]
-    sedentary_seconds: Optional[float]  # None when unknown (no movement seen yet)
+    sedentary_seconds: Optional[float]  # study-session seconds; None when unknown
     warn_seconds: float
     samples: int
+    movement_state: MovementState
+    data_status: DataStatus
+    window: Optional[WindowFeatures]  # last evaluated movement window
+    reminder_fired: bool
+    interval_id: int
+    posture_confirmed: bool  # always False: wrist motion != posture
 
     @property
     def stationary_breach(self) -> bool:
-        """True when the student has been still long enough to suggest a walk."""
-        return (
-            self.sedentary_seconds is not None
-            and self.sedentary_seconds >= self.warn_seconds
-        )
+        """True once the break reminder has fired for this interval.
+
+        Fires at most once per sitting interval; re-armed when confirmed
+        sustained activity starts a new interval.
+        """
+        return self.reminder_fired
 
     def to_dict(self) -> dict:
         return {
@@ -65,49 +87,112 @@ class ActivitySummary:
             "warn_seconds": self.warn_seconds,
             "samples": self.samples,
             "stationary_breach": self.stationary_breach,
+            "movement_state": self.movement_state.value,
+            "data_status": self.data_status.value,
+            "window": None if self.window is None else self.window.to_dict(),
+            "reminder_fired": self.reminder_fired,
+            "interval_id": self.interval_id,
+            "posture_confirmed": self.posture_confirmed,
         }
 
 
 class ActivityTracker:
-    """Incremental step counter and stillness tracker."""
+    """Incremental step counter, movement classifier, and session timer."""
 
     def __init__(self, config: Optional[Mapping] = None) -> None:
         merged = dict(ACTIVITY_TRACKING)
+        merged.update(MOVEMENT)
         if config:
             merged.update(config)
+        # Step-counter parameters (ACTIVITY_TRACKING)
         self.gravity_reference = float(merged["gravity_reference"])
         self.movement_threshold = float(merged["movement_threshold"])
         self.step_threshold = float(merged["step_threshold"])
         self.step_min_interval_seconds = float(merged["step_min_interval_seconds"])
-        self.moving_window_seconds = float(merged["moving_window_seconds"])
-        self.sedentary_warn_seconds = float(merged["sedentary_warn_seconds"])
+        self.movement_min_duration_seconds = float(
+            merged["movement_min_duration_seconds"]
+        )
+        self.movement_gap_seconds = float(merged["movement_gap_seconds"])
+
+        self.classifier = MovementClassifier(config=merged)
+        self.session = StudySession(config=merged)
 
         self.steps = 0
         self.samples = 0
         self._prev_deviation = 0.0
         self._last_step_at: Optional[float] = None
-        self._last_movement_at: Optional[float] = None
+        # Step-gate debounce state (minor/short hand movement is ignored)
+        self._motion_started_at: Optional[float] = None
+        self._motion_last_at: Optional[float] = None
+        self._motion_established = False
 
     def feed(self, reading, now: Optional[float] = None) -> None:
-        """Process one accepted reading (accel magnitude, in m/s^2)."""
+        """Process one accepted reading (accel/gyro, SI units)."""
         if reading is None:
             return
         magnitude = getattr(reading, "accel_magnitude", None)
-        if magnitude is None:
-            return
+        has_axes = any(
+            getattr(reading, axis, None) is not None for axis in ("ax", "ay", "az")
+        )
+        if magnitude is None and not has_axes:
+            return  # no motion data at all: ignored, never treated as still
         if now is None:
             now = time.monotonic()
 
-        deviation = abs(float(magnitude) - self.gravity_reference)
+        # Evidence point *before* the new sample: if the stream was silent,
+        # the session must hold from here, not count the outage.
+        evidence_at = self.classifier.last_sample_at
+        prev_state = self.classifier.state
+        accepted = self.classifier.feed(reading, now=now)
         self.samples += 1
 
+        if magnitude is not None:
+            self._count_step(float(magnitude), now)
+
+        if (
+            accepted
+            and self.classifier.state is MovementState.SUSTAINED_ACTIVITY
+            and prev_state is not MovementState.SUSTAINED_ACTIVITY
+        ):
+            self.session.new_interval(now)
+
+        self._advance_session(now, evidence_at)
+
+    def _count_step(self, magnitude: float, now: float) -> None:
+        """Debounced rising-edge step counting over the accel magnitude."""
+        deviation = abs(magnitude - self.gravity_reference)
+
+        # Debounce: motion only counts once a streak of it has persisted
+        # for movement_min_duration_seconds, so minor/short hand movement
+        # while sitting is ignored.  Dips shorter than movement_gap_seconds
+        # (e.g. between steps) do not break an ongoing streak.
         if deviation >= self.movement_threshold:
-            self._last_movement_at = now
+            if (
+                self._motion_started_at is None
+                or (now - self._motion_last_at) > self.movement_gap_seconds
+            ):
+                self._motion_started_at = now
+                self._motion_established = False
+            self._motion_last_at = now
+            if (
+                not self._motion_established
+                and (now - self._motion_started_at)
+                >= self.movement_min_duration_seconds
+            ):
+                self._motion_established = True
+        elif (
+            self._motion_started_at is not None
+            and (now - self._motion_last_at) > self.movement_gap_seconds
+        ):
+            self._motion_started_at = None
+            self._motion_established = False
 
         # A step is a rising edge (deviation was below, now at/above the
-        # peak threshold), clamped to a sane cadence.
+        # peak threshold), clamped to a sane cadence, and only while
+        # sustained motion has been established.
         if (
-            deviation >= self.step_threshold
+            self._motion_established
+            and deviation >= self.step_threshold
             and self._prev_deviation < self.step_threshold
         ):
             if self._last_step_at is None or (
@@ -118,36 +203,65 @@ class ActivityTracker:
 
         self._prev_deviation = deviation
 
+    def _advance_session(self, now: float, evidence_at: Optional[float]) -> None:
+        """Tick the session timer from the classifier's current view."""
+        status = self.classifier.data_status(now)
+        if status is DataStatus.OK:
+            effective_state = self.classifier.state
+        else:
+            effective_state = MovementState.UNKNOWN  # stale/missing != sitting
+        tracking = effective_state in _TRACKING_STATES
+        credit_until = None if tracking else evidence_at
+        self.session.advance(now, tracking=tracking, credit_until=credit_until)
+
     def reset(self) -> None:
         """Clear all accumulated state (e.g. on a new reader/source)."""
         self.steps = 0
         self.samples = 0
         self._prev_deviation = 0.0
         self._last_step_at = None
-        self._last_movement_at = None
+        self._motion_started_at = None
+        self._motion_last_at = None
+        self._motion_established = False
+        self.classifier.reset()
+        self.session.reset()
 
     def summary(self, now: Optional[float] = None) -> ActivitySummary:
         """Return the current activity snapshot."""
         if now is None:
             now = time.monotonic()
 
-        if self._last_movement_at is None:
-            last_movement_seconds_ago = None
-            sedentary_seconds = None
-            moving = False
-        else:
-            since = max(0.0, now - self._last_movement_at)
-            last_movement_seconds_ago = since
-            sedentary_seconds = since
-            moving = since < self.moving_window_seconds
+        self._advance_session(now, self.classifier.last_sample_at)
+
+        status = self.classifier.data_status(now)
+        state = (
+            self.classifier.state
+            if status is DataStatus.OK
+            else MovementState.UNKNOWN
+        )
+        session_seconds = self.session.seconds(now)
+        last_active_at = self.classifier.last_active_at
 
         return ActivitySummary(
             steps=self.steps,
-            moving=moving,
-            last_movement_seconds_ago=last_movement_seconds_ago,
-            sedentary_seconds=sedentary_seconds,
-            warn_seconds=self.sedentary_warn_seconds,
+            moving=state in (
+                MovementState.BRIEF_MOVEMENT,
+                MovementState.SUSTAINED_ACTIVITY,
+            ),
+            last_movement_seconds_ago=(
+                None
+                if last_active_at is None
+                else max(0.0, now - last_active_at)
+            ),
+            sedentary_seconds=session_seconds,  # study session, posture unconfirmed
+            warn_seconds=self.session.break_reminder_seconds,
             samples=self.samples,
+            movement_state=state,
+            data_status=status,
+            window=self.classifier.last_window,
+            reminder_fired=self.session.reminder_fired,
+            interval_id=self.session.interval_id,
+            posture_confirmed=self.session.posture_confirmed,
         )
 
 

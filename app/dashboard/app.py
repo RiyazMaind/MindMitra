@@ -11,16 +11,21 @@ Two tabs:
       serial, as it arrives - one row per parsed sample in the 11-field
       contract order.  No questions, buttons, or analysis on screen - missing
       or non-finite values are shown as blanks, never as zeros.
-    - **Activity banner** (top of the page): steps counted and stillness
-      measured from the accelerometer magnitude while a live stream flows.
-      After a configurable silent period the dashboard gently suggests
-      standing up and taking a short walk.  See
-      :mod:`app.dashboard.activity_tracker`.
+    - **Activity banner** (top of the page): rolling-window movement
+      state, the study-session timer with a once-per-interval break
+      reminder, sensor-data freshness, and steps, all measured from the
+      MPU6050 stream while a live stream flows.  The session timer
+      accumulates across brief hand movements and resets only after
+      sustained activity is confirmed; a wrist sensor cannot confirm
+      sitting posture, so the timer is a study session, not proof of
+      sitting.  See :mod:`app.dashboard.activity_tracker`,
+      :mod:`app.processing.movement`, and docs/MOVEMENT_SESSION.md.
 
 The sidebar picks the live data source: a built-in simulator (demo scenes,
-including walking, so steps can be exercised without hardware) or the real
-serial port.  Steps and stillness are approximate engineering defaults, not
-a medical or sport tracker.
+including walking and typing, so movement classification and steps can be
+exercised without hardware) or the real serial port.  Steps, movement
+states, and session timing are approximate engineering defaults, not a
+medical or sport tracker.
 
 Reading and rendering are decoupled: a background thread owns the serial
 port and appends parsed rows to a shared buffer, while a Streamlit fragment
@@ -58,9 +63,10 @@ if str(_ROOT) not in sys.path:
 
 import streamlit as st
 
-from app.config import ACTIVITY_TRACKING, ESP32, PROJECT_NAME, SENSOR_SOURCE, VERSION
+from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE, VERSION
 from app.dashboard.activity_tracker import ActivityTracker, format_duration
 from app.dashboard.guided_ui import render_guided_session
+from app.processing.movement import DataStatus, MovementState
 from app.sensors.contract import FIELDS
 from app.sensors.parser import ParseStatus, describe_line, parse_line
 from app.sensors.sources import SerialSource, SimulatedSource
@@ -76,21 +82,22 @@ _DEMO_MODES = {
     "Mixed (sitting & walking)": "mixed",
     "Sitting still (baseline)": "sitting",
     "Walking around": "walking",
+    "Typing at a desk": "typing",
 }
 
 _PORT = os.environ.get("MINDMITRA_PORT", ESP32["port"])
 _BAUD = int(os.environ.get("MINDMITRA_BAUD", ESP32["baud_rate"]))
 
 
-def _sedentary_warn_seconds() -> float:
-    """30 min by default; ``MINDMITRA_SEDENTARY_MINUTES`` overrides for demos."""
+def _break_reminder_seconds() -> float:
+    """45 min by default; ``MINDMITRA_SEDENTARY_MINUTES`` overrides for demos."""
     minutes = os.environ.get("MINDMITRA_SEDENTARY_MINUTES")
     if minutes:
         try:
             return max(60.0, float(minutes) * 60.0)
         except ValueError:
             pass
-    return float(ACTIVITY_TRACKING.get("sedentary_warn_seconds", 1800))
+    return float(MOVEMENT.get("break_reminder_seconds", 2700.0))
 
 
 def _row(reading) -> dict:
@@ -151,7 +158,9 @@ class _LiveReader:
         self._recent: deque = deque(maxlen=4096)
         self._rejected: deque = deque(maxlen=20)
         self._reconnects = 0
-        self.tracker = ActivityTracker()
+        self.tracker = ActivityTracker(
+            config={"break_reminder_seconds": _break_reminder_seconds()}
+        )
         self._thread = threading.Thread(target=self._run, name="mindmitra-live", daemon=True)
         self._stop = threading.Event()
 
@@ -375,47 +384,80 @@ def _reader_for(choice: str) -> _LiveReader:
 
 @st.fragment(run_every=_REFRESH_SECONDS)
 def _render_activity_banner(reader: _LiveReader) -> None:
-    """Steps + stillness summary at the top of the page, with a walk nudge.
+    """Movement state + study session + sensor status, with a walk nudge.
 
     A fragment (like the live table) so it keeps ticking while the page sits
-    idle - a reminder to stand up must appear without any interaction.
+    idle - a reminder to stand up must appear without any interaction.  The
+    reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
     """
-    warn_seconds = _sedentary_warn_seconds()
+    warn_seconds = _break_reminder_seconds()
     snap = reader.snapshot()
     activity = snap["activity"]
     age = snap["last_line_ago"]
 
     if age is None or (snap["error"] and age is None):
         st.caption(
-            "Activity (steps / stillness) appears once live sensor data starts "
-            "arriving..."
+            "Activity (movement state / study session) appears once live "
+            "sensor data starts arriving..."
         )
         return
+
+    state_labels = {
+        MovementState.LOW_MOVEMENT: "Low (still)",
+        MovementState.BRIEF_MOVEMENT: "Brief movement",
+        MovementState.SUSTAINED_ACTIVITY: "Sustained activity",
+        MovementState.UNKNOWN: "Assessing\u2026",
+    }
+    status_labels = {
+        DataStatus.OK: "Live",
+        DataStatus.STALE: "Stale",
+        DataStatus.MISSING: "No data",
+    }
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Steps", f"{activity.steps}")
-    c2.metric("Currently", "Moving" if activity.moving else "Sitting still")
-    c3.metric("Still for", format_duration(activity.sedentary_seconds))
-    c4.metric("Last movement", format_duration(activity.last_movement_seconds_ago))
-    st.caption(
-        "Steps are from the accelerometer magnitude (approx, engineering "
-        "defaults, not a medical or sport tracker)."
-    )
+    c2.metric("Movement", state_labels[activity.movement_state])
+    c3.metric("Study session", format_duration(activity.sedentary_seconds))
+    c4.metric("Sensor", status_labels[activity.data_status])
 
-    still = activity.sedentary_seconds
-    if still is None:
-        return
-    if still >= warn_seconds:
-        st.warning(
-            f"You have been sitting still for {format_duration(still)}. "
-            "Stand up and take a short walk around - a minute is enough. "
-            "MindMitra will keep counting when you are back."
-        )
-    elif still >= warn_seconds * 0.8:
+    if activity.data_status is not DataStatus.OK:
         st.info(
-            f"You have been still for {format_duration(still)} - a brief walk "
-            "break is coming up in a little bit."
+            "Sensor data is not arriving - the study-session timer is "
+            "paused. Missing data is treated as unknown, never as proof "
+            "of sitting or of movement."
         )
+    else:
+        window = activity.window
+        coverage = "" if window is None else (
+            f" Last window: {window.coverage * 100:.0f}% coverage, "
+            f"active fraction {window.active_fraction * 100:.0f}%."
+        )
+        st.caption(
+            "Movement comes from the wrist IMU (motion only - it cannot "
+            "confirm sitting posture, so the timer is a study session, "
+            "not proof of sitting; docs/MOVEMENT_SESSION.md)." + coverage
+        )
+
+    session = activity.sedentary_seconds
+    if activity.reminder_fired:
+        st.warning(
+            f"Break reminder: you have been studying for "
+            f"{format_duration(session)} without a confirmed activity "
+            "break. Stand up and move around for a minute - the session "
+            "timer restarts once sustained activity is detected. "
+            "(Reminder shown once per session interval.)"
+        )
+    elif session is not None and activity.data_status is DataStatus.OK:
+        if session >= warn_seconds:
+            st.warning(
+                f"Study session at {format_duration(session)} - please "
+                "take a short walk around; a minute is enough."
+            )
+        elif session >= warn_seconds * 0.8:
+            st.info(
+                f"Study session at {format_duration(session)} - a brief "
+                "walk break is coming up in a little bit."
+            )
 
 
 @st.fragment(run_every=_REFRESH_SECONDS)

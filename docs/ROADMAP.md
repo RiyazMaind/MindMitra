@@ -65,8 +65,8 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [x] Session recommendation/response/feature-window logging.
 - [x] Seed the activity catalogue.
 - [x] Live raw-readings dashboard (`app/dashboard/app.py`): shows the device stream exactly as received, with a sidebar selector for the data source (simulator demo scenes or real serial).
-- [x] Steps counter and stillness tracker with a "take a short walk" reminder after a configurable quiet period (`app/dashboard/activity_tracker.py`).
-- [x] Streaming simulator source with sitting/walking/mixed demo scenes (`app/sensors/sources.py`), so steps and stillness can be exercised without hardware.
+- [x] Steps counter and rolling-window movement classification with a study-session timer and once-per-interval break reminders (`app/dashboard/activity_tracker.py`, `app/processing/movement.py`, `app/dashboard/study_session.py`; docs/MOVEMENT_SESSION.md). Brief typing/wrist movement never resets the session; thresholds are provisional pending hardware calibration.
+- [x] Streaming simulator source with sitting/walking/mixed/typing demo scenes (`app/sensors/sources.py`), so steps, movement states, and the study-session timer can be exercised without hardware.
 - [x] UI-free closed-loop orchestration retained (`app/dashboard/service.py`).
 - [x] Pluggable capture sources (`app/sensors/capture.py`): simulator and real ESP32-S3 USB serial.
 - [ ] Verify `SerialCapture` against a physical ESP32-S3 end-to-end.
@@ -74,7 +74,7 @@ Status legend: `[x]` implemented and tested, `[~]` partially implemented / bench
 - [ ] CSV export of session history.
 
 ## Phase 9 — Context features and wearable iteration
-- [ ] Sitting/session-duration context.
+- [x] Sitting/session-duration context (study-session timer + break reminders, docs/MOVEMENT_SESSION.md).
 - [ ] Screen-break and user-confirmed hydration reminders.
 - [ ] BLE transport behind the existing `ReadingSource` interface.
 - [ ] Battery, vibration motor, enclosure, and wrist-placement evaluation.

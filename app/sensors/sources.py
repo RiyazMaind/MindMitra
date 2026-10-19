@@ -166,7 +166,8 @@ class SimulatedSource(ReadingSource):
 
         - ``"mixed"``   : alternates sitting and walking phases,
         - ``"walking"`` : a continuous walking gait,
-        - ``"sitting"`` : a near-stationary baseline.
+        - ``"sitting"`` : a near-stationary baseline,
+        - ``"typing"``  : seated with brief hand/wrist bursts (typing).
 
     Values come from the shared :class:`~app.sensors.simulator.SensorSimulator`
     scenarios, so this feed is consistent with the rest of the simulator
@@ -182,7 +183,7 @@ class SimulatedSource(ReadingSource):
         sitting_seconds: float = 60.0,
         walking_seconds: float = 30.0,
     ) -> None:
-        if mode not in ("mixed", "walking", "sitting"):
+        if mode not in ("mixed", "walking", "sitting", "typing"):
             raise ValueError(f"Unknown simulator mode: {mode!r}")
         from app.sensors.simulated import raw_reading_to_line, to_raw_readings
         from app.sensors.simulator import SensorSimulator
@@ -205,6 +206,9 @@ class SimulatedSource(ReadingSource):
             "walking": SensorSimulator(
                 "walking", seed=seed, sampling_rate_hz=self.sampling_rate_hz
             ),
+            "typing": SensorSimulator(
+                "typing", seed=seed, sampling_rate_hz=self.sampling_rate_hz
+            ),
         }
 
     def _scenario_for(self, elapsed: float) -> str:
@@ -212,6 +216,8 @@ class SimulatedSource(ReadingSource):
             return "walking"
         if self.mode == "sitting":
             return "baseline"
+        if self.mode == "typing":
+            return "typing"
         cycle = self.sitting_seconds + self.walking_seconds
         phase = elapsed % cycle if cycle > 0 else 0.0
         return "walking" if phase >= self.sitting_seconds else "baseline"

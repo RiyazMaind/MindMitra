@@ -199,6 +199,15 @@ class SensorSimulator:
             motion = self._vary(p["motion_mean"], p["motion_noise_std"])
             motion = max(0.0, motion)  # motion is a magnitude
 
+            if self.scenario == "typing":
+                # Brief hand/wrist bursts (~0.6 s every ~3.5 s) over a quiet
+                # baseline: typing/gesturing while seated.  Too short and too
+                # infrequent to fill a movement window (docs/MOVEMENT_SESSION.md).
+                t_sec = index / max(self.sampling_rate_hz, 1)
+                burst_period, burst_length, burst_level = 3.5, 0.6, 0.20
+                if (t_sec % burst_period) < burst_length:
+                    motion = max(motion, burst_level + self._vary(0.0, 0.05))
+
             if self.scenario == "motion_artifact":
                 # Frequent large bursts
                 motion += self._spike(magnitude=1.5, chance=0.25)
