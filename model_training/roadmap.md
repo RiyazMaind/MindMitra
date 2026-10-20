@@ -38,17 +38,29 @@ Build a reproducible Jupyter Notebook that trains and evaluates a three-class mo
 - Installed `seaborn 0.13.2`; already present: `pandas 3.0.3`, `numpy 2.4.4`, `scikit-learn 1.9.0`, `matplotlib 3.10.9`, `joblib 1.5.3`, JupyterLab 4.5.7 / notebook 7.5.6.
 - `python -m nbconvert --to notebook --execute --inplace <notebook>` is the working headless execution command (`jupyter` launcher scripts are not on PATH).
 
-## Phase 2 — Dataset Inspection and Quality
+## Phase 2 — Dataset Inspection and Quality ✅ (completed 2026-10-20)
 
-- [ ] Load the CSV and display its shape, columns, types and sample rows.
-- [ ] Confirm the target column is `label`.
-- [ ] Verify the three expected labels and inspect class balance.
-- [ ] Check missing values, duplicate rows, non-numeric values and infinite values.
-- [ ] Inspect timestamps and sort records chronologically.
-- [ ] Review suspicious sensor readings without silently treating them as valid.
-- [ ] Exclude `time_ms` and `label` from predictive features.
+- [x] Load the CSV and display its shape, columns, types and sample rows.
+- [x] Confirm the target column is `label`.
+- [x] Verify the three expected labels and inspect class balance.
+- [x] Check missing values, duplicate rows, non-numeric values and infinite values.
+- [x] Inspect timestamps and sort records chronologically.
+- [x] Review suspicious sensor readings without silently treating them as valid.
+- [x] Exclude `time_ms` and `label` from predictive features.
 
 **Completion criteria:** Data-quality findings are visible in the notebook, and any cleaning decisions are documented.
+
+**Findings (notebook cells `cell-md-phase2` … `cell-md-p2-findings`, all executed)**
+- 6,000 rows × 12 columns, dtypes correct. 0 missing cells, 0 duplicate rows, 0 duplicate timestamps, 0 non-numeric feature values, 0 infinite values, 0 constant columns.
+- Target `label` present and perfectly balanced: 2,000 rows per class (33.33% each).
+- `time_ms`: strictly increasing, uniform 1,000 ms step (1 Hz), span 5,999 s, no gaps; already chronological so the defensive sort was a no-op.
+- Flagged readings (kept, not corrected or dropped): `gsr_adc == 4095` in 62 rows (12-bit ceiling saturation), `gsr_adc == 500` in 7 rows, `bpm` exactly 55 in 21 rows and 145 in 4 rows (looks clamped). No implausible bpm, no non-positive `ir`, `accel_magnitude` consistent with `sqrt(ax²+ay²+az²)`, longest constant run = 2 samples (no stuck channel).
+- `PREDICTIVE_FEATURES` = the 10 sensor columns; `time_ms` and `label` excluded and asserted.
+
+**⚠ Major confound carried forward**
+- Labels occupy three contiguous time blocks: rows 0–1999 `NORMAL`, 2000–3999 `MEDIUM`, 4000–5999 `NOT_NORMAL` — label and clock time are perfectly confounded in this synthetic file.
+- A strict chronological 70/15/15 split gives train = `NORMAL` 2,000 + `MEDIUM` 2,000 + `NOT_NORMAL` 200, **val = `NOT_NORMAL` only (900), test = `NOT_NORMAL` only (900)**. Three-class macro-F1 is undefined on validation/test, and an always-`NOT_NORMAL` predictor would score perfectly.
+- Nothing was dropped or relabelled; Phase 4 must choose and document a split strategy that acknowledges this (see the Phase 4 note).
 
 ## Phase 3 — Exploratory Data Analysis
 
@@ -74,6 +86,10 @@ Use these candidate input features:
 - [ ] Fit imputers and scalers on training data only using scikit-learn pipelines.
 - [ ] Check that all three classes are represented in each split; document any limitation if chronological ordering prevents this.
 - [ ] Do not use the test set for model selection.
+
+> **⚠ Blocker from Phase 2:** labels are written as three contiguous time blocks, so a strict chronological 70/15/15 split puts **only `NOT_NORMAL`** in both validation and test (train: 2,000/2,000/200). Phase 4 must explicitly choose and document a strategy — e.g. keep the chronological split and state that the resulting metrics are uninformative, use a stratified split with its leakage caveat (rows within a block are contiguous and highly similar), or rebuild the dataset with interleaved, session-based recording blocks (closest to real multi-session data). Do not silently produce a split that hides this.
+
+> **✅ Decision (2026-10-20): build an interleaved-session dataset.** Phase 4 will add a small generator that writes a **new** CSV with alternating session blocks per class (the original `mindmitra_sensor_3class_synthetic.csv` stays untouched and documented). With interleaved sessions, a chronological 70/15/15 split contains all three classes in every split, the roadmap's chronological-split rule stays intact, and the structure mirrors the real multi-session recording planned for Phase 9. The generated file must record its generator, seed, session layout and synthetic-data disclaimer, and the original file's limitations still apply (no real-world accuracy claims).
 
 **Completion criteria:** The split and preprocessing strategy are reproducible and avoid preprocessing leakage.
 
