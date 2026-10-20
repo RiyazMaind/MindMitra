@@ -45,6 +45,9 @@ SESSION_LENGTH = 100  # rows per session; 100 s at 1 Hz
 SPLIT_FRACTIONS = {"train": 0.70, "validation": 0.15, "test": 0.15}
 GENERATOR_SEED = 42
 
+# --- Model training (Phase 5) ---
+MODEL_SEED = 42
+
 # --- Dataset contract ---
 TIMESTAMP_COLUMN = "time_ms"
 TARGET_COLUMN = "label"

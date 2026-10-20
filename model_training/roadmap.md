@@ -114,21 +114,35 @@ Use these candidate input features:
 - Tests: `tests/test_interleaved_dataset.py` (19 tests) — full repository suite **440 passed**.
 - Carried limitation: all splits come from the same synthetic generator over the same 6,000 source rows, so Phase 5-6 metrics describe this synthetic pipeline only.
 
-## Phase 5 — Train Candidate Models
+## Phase 5 — Train Candidate Models ✅ (completed 2026-10-20)
 
 Train and compare:
 1. Random Forest Classifier
 2. Extra Trees Classifier
 3. HistGradientBoosting Classifier, if compatible with the installed scikit-learn version
 
-- [ ] Set random seeds where supported.
-- [ ] Keep preprocessing inside each model pipeline.
-- [ ] Train on the training set.
-- [ ] Compare models using validation macro-F1.
-- [ ] Select the final candidate using validation results only.
-- [ ] Keep the model configuration and comparison table in the notebook.
+- [x] Set random seeds where supported.
+- [x] Keep preprocessing inside each model pipeline.
+- [x] Train on the training set.
+- [x] Compare models using validation macro-F1.
+- [x] Select the final candidate using validation results only.
+- [x] Keep the model configuration and comparison table in the notebook.
 
 **Completion criteria:** The chosen model is selected from validation results, not from test performance.
+
+**Notes (all numbers from executed cells `cell-code-p5-candidates` … `cell-code-p5-select`; scikit-learn 1.9.0, seed 42)**
+- HistGradientBoosting condition satisfied: available and `random_state`-seeding supported by all three candidates.
+- Comparison (validation, 900 rows):
+
+  | model | fit (s) | train macro-F1 | val macro-F1 | val accuracy |
+  |---|---|---|---|---|
+  | RandomForest | 0.69 | 1.0000 | **0.8946** | 0.8944 |
+  | HistGradientBoosting | 5.49 | 1.0000 | 0.8921 | 0.8922 |
+  | ExtraTrees | 0.39 | 1.0000 | 0.8869 | 0.8867 |
+
+- **Selected: `RandomForest`** (validation macro-F1 0.8946, margin 0.0025 over HistGradientBoosting). Guard cell `cell-code-p5-guard` parses the notebook source and asserts no Phase 5 cell references `X_test`/`y_test` → reported `none`.
+- Configuration table kept in the notebook: RF/ET 100 trees, `gini`, `max_features=sqrt`, `bootstrap` True/False, `random_state=42`; HGB `learning_rate=0.1`, `max_iter=100`, `min_samples_leaf=20`, `max_leaf_nodes=31`, `early_stopping=auto`, `random_state=42`; all other parameters at defaults; **no hyperparameter search**, so validation was consulted once per candidate.
+- Documented limitations: train macro-F1 is 1.0000 for every candidate (perfect fit on the 42 training sessions) → ~0.11 generalisation gap; the 0.0025 ranking margin is well inside the ~±1% noise of a 900-row validation set, so the top two candidates are not meaningfully separated and RandomForest must not be re-tuned after seeing test results; ~89% reflects synthetic generator separation only.
 
 ## Phase 6 — Final Evaluation and Error Analysis
 
