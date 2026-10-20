@@ -62,16 +62,26 @@ Build a reproducible Jupyter Notebook that trains and evaluates a three-class mo
 - A strict chronological 70/15/15 split gives train = `NORMAL` 2,000 + `MEDIUM` 2,000 + `NOT_NORMAL` 200, **val = `NOT_NORMAL` only (900), test = `NOT_NORMAL` only (900)**. Three-class macro-F1 is undefined on validation/test, and an always-`NOT_NORMAL` predictor would score perfectly.
 - Nothing was dropped or relabelled; Phase 4 must choose and document a split strategy that acknowledges this (see the Phase 4 note).
 
-## Phase 3 — Exploratory Data Analysis
+## Phase 3 — Exploratory Data Analysis ✅ (completed 2026-10-20)
 
-- [ ] Plot the class distribution.
-- [ ] Plot histograms for the sensor features.
-- [ ] Compare feature distributions across labels with box plots.
-- [ ] Generate a correlation heatmap.
-- [ ] Display descriptive statistics overall and by class.
-- [ ] Write brief Markdown observations based on the actual plots.
+- [x] Plot the class distribution.
+- [x] Plot histograms for the sensor features.
+- [x] Compare feature distributions across labels with box plots.
+- [x] Generate a correlation heatmap.
+- [x] Display descriptive statistics overall and by class.
+- [x] Write brief Markdown observations based on the actual plots.
 
 **Completion criteria:** The notebook explains what is present in the dataset without assuming the labels reflect genuine psychological states.
+
+**Notes (figures actually inspected, not assumed)**
+- Cells `cell-code-p3-dist` … `cell-code-p3-stats` produce 4 figures: class distribution, 10 pooled histograms, 10 box plots by class, and a 10×10 Pearson heatmap, plus overall and per-class statistics tables. Each figure was extracted and viewed before the observations were written.
+- Class distribution: exactly 2,000 rows per class (33.3% each) → no imbalance handling needed.
+- Separation lives mainly in `bpm` (means 72.1 / 89.9 / 108.3) and `gsr_adc` (1,496 / 2,298 / 3,131), with overlapping ranges — no single threshold separates the classes. `ir` overlaps almost completely; accelerometer/gyro medians are identical across classes but their **spread widens** with class (gx std 1.62 → 2.04 → 2.57), i.e. class information there is variance, not mean.
+- Correlation: `az` ↔ `accel_magnitude` = **1.00** (redundant column — with ax/ay ≈ 0, magnitude ≈ rescaled az); `bpm` ↔ `gsr_adc` = 0.70, which is partly class-mixing rather than within-class physiology; all other pairs |r| ≤ 0.05.
+- Pooled histograms confirm the Phase 2 boundary findings (`gsr_adc` floor 500 / ceiling 4,095; `bpm` shoulders at 55/145) and show no sentinel spikes or missing-value gaps.
+- Observations cell explicitly states these are properties of the synthetic generator, not evidence of real state tracking.
+- Fixed during review: count annotations collided with the plot title (added axis headroom); per-class min/max table was rounded to 0 decimals (now 3).
+- **Re-run note:** all Phase 3 cells read `config.DATASET_PATH`, so when Phase 4 introduces the interleaved-session dataset the plots regenerate automatically — but the observations markdown must be refreshed against the new figures.
 
 ## Phase 4 — Preprocessing and Data Splitting
 
