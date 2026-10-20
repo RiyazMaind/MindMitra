@@ -1,0 +1,16 @@
+MindMitra Model 1 - classification report
+model   : RandomForest
+split   : test (900 rows)
+dataset : mindmitra_sensor_interleaved_sessions.csv
+generated: 2026-10-20T12:32:46+05:30
+SYNTHETIC DATA - not a real-world accuracy claim; classes are sensor-pattern categories and diagnose nothing.
+----------------------------------------------------------------------
+              precision    recall  f1-score   support
+
+      NORMAL     0.9159    0.9433    0.9294       300
+      MEDIUM     0.8310    0.8033    0.8169       300
+  NOT_NORMAL     0.8904    0.8933    0.8918       300
+
+    accuracy                         0.8800       900
+   macro avg     0.8791    0.8800    0.8794       900
+weighted avg     0.8791    0.8800    0.8794       900
