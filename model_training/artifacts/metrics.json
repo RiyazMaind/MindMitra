@@ -28,6 +28,6 @@
       "support": 300
     }
   },
-  "generated_at": "2026-10-20T12:32:46+05:30",
+  "generated_at": "2026-10-20T13:07:48+05:30",
   "note": "Metrics recomputed from the single Phase 6 test predictions; the test set was not scored again. Synthetic data - these numbers are not a real-world accuracy claim."
 }

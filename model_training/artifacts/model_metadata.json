@@ -68,7 +68,7 @@
     "test_rows": 900
   },
   "training": {
-    "trained_at": "2026-10-20T12:32:46+05:30",
+    "trained_at": "2026-10-20T13:07:48+05:30",
     "model_seed": 42,
     "preprocess": "median imputer + StandardScaler, fitted on training rows only",
     "hyperparameter_search": "none - scikit-learn defaults, no tuning after Phase 5"

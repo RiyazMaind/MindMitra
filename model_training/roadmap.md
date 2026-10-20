@@ -191,17 +191,28 @@ Create an `artifacts/` directory and save:
 - No new evaluation occurred in this phase: metrics were recomputed from the Phase 6 `test_pred` array, so the test set remains scored exactly once overall.
 - Inventory cell prints byte size + SHA-256 prefix for every artifact.
 
-## Phase 8 — Prediction Demo and Tests
+## Phase 8 — Prediction Demo and Tests ✅ (completed 2026-10-20)
 
-- [ ] Create an inference function inside the notebook.
-- [ ] Validate required input columns and numeric values.
-- [ ] Return one of `NORMAL`, `MEDIUM` or `NOT_NORMAL`.
-- [ ] Return class probabilities if the chosen model supports them; do not describe them as calibrated unless calibration is evaluated.
-- [ ] Demonstrate predictions on sample rows.
-- [ ] Test that the saved pipeline reloads and produces an allowed class label.
-- [ ] Explain how to run the notebook from top to bottom in Jupyter or VS Code.
+- [x] Create an inference function inside the notebook.
+- [x] Validate required input columns and numeric values.
+- [x] Return one of `NORMAL`, `MEDIUM` or `NOT_NORMAL`.
+- [x] Return class probabilities if the chosen model supports them; do not describe them as calibrated unless calibration is evaluated.
+- [x] Demonstrate predictions on sample rows.
+- [x] Test that the saved pipeline reloads and produces an allowed class label.
+- [x] Explain how to run the notebook from top to bottom in Jupyter or VS Code.
 
 **Completion criteria:** The notebook executes end-to-end and the saved pipeline accepts correctly formatted sensor features.
+
+**Notes (executed cells `cell-code-p8-inference` … `cell-code-p8-reload`; 19/19 automated consistency checks on outputs)**
+
+- **Inference API:** `predict_state()` (dict / Series / single-row) and `predict_states()` (batch → `label` + `prob_*` columns). Both validate inputs first: missing required column → `ValueError` naming them; non-numeric value → `ValueError` with the offending values; extra columns ignored **and reported**; `NaN` accepted (pipeline median imputes, result reports `missing_values_imputed`); Phase 2 sensor-range violations (`bpm` 30–220, `gsr_adc` 0–4095, …) produce **warnings only** since hardware units are unconfirmed. Every call re-runs `joblib.load(MODEL_PATH)` — inference always executes the saved artifact, never the in-memory model.
+- **Labels:** output restricted to `NORMAL|MEDIUM|NOT_NORMAL`; anything else raises `RuntimeError`, asserted by tests.
+- **Probabilities:** `predict_proba` supported → returned with the fixed caveat *"raw forest vote fractions - NOT calibrated probabilities; calibration has not been evaluated"*; test 12 asserts the caveat is attached. No calibration claim anywhere.
+- **Demo (test split untouched):** first validation row of each class + two hand-written readings. row 4400 NORMAL → **MEDIUM** (0.57/0.40/0.03 — kept deliberately: first-per-class selection, not cherry-picked, and consistent with Phase 6's "every error involves MEDIUM"); row 4300 MEDIUM → MEDIUM (1.00); row 4200 NOT_NORMAL → NOT_NORMAL (0.93); hand-written calm (bpm 74, gsr 1400) → NORMAL (0.99); hand-written active (bpm 132, gsr 3700) → NOT_NORMAL (0.92). Batch API on the first 6 validation rows returned `NOT_NORMAL ×3, MEDIUM ×2, NOT_NORMAL`.
+- **Tests: 12/12 PASS**, hard-`assert`ed so a regression fails the run — 5 rejection paths (missing `bpm`, empty dict, non-numeric `bpm`/`gsr_adc`, two rows in the single API) and 7 acceptance paths (allowed label, extras ignored+reported, 2 NaNs imputed, batch of 25 all allowed, probabilities sum to 1.000000000000, Series input, caveat attached).
+- **Reload test:** brand-new `joblib.load` → `Pipeline -> ['preprocess', 'model']`, predicts `NOT_NORMAL` — identical to the API call that re-read the same file — `allowed: True`; both asserted.
+- **Run instructions:** `cell-md-p8-howto` documents Jupyter, VS Code and headless modes with commands **verified in this environment**: `python -m jupyterlab` (4.5.7) and `python -m notebook` (7.5.6) start servers; the `jupyter`/`jupyter-lab` launcher EXEs on `PATH` (stale Python 3.12) and `python -m jupyter <subcommand>` both fail with exit 1; `python -m nbconvert --to notebook --execute --inplace` → exit 0 = full pass. Measured complete run: **90.0 s and 89.3 s** (two executions) for 41 code cells.
+- **Process note:** a cell-source escaping bug (`\"` inside docstrings) broke the first Phase 8 execution; fixed, then every code cell was `compile()`-checked before re-execution (only exception: `%matplotlib inline` in `cell-code-p3-dist`, valid IPython magic). Notebook re-executed clean: 68 cells, 41 code, 0 errors.
 
 ## Phase 9 — Validate With Real Wearable Data
 

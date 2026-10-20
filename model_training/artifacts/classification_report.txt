@@ -2,7 +2,7 @@ MindMitra Model 1 - classification report
 model   : RandomForest
 split   : test (900 rows)
 dataset : mindmitra_sensor_interleaved_sessions.csv
-generated: 2026-10-20T12:32:46+05:30
+generated: 2026-10-20T13:07:48+05:30
 SYNTHETIC DATA - not a real-world accuracy claim; classes are sensor-pattern categories and diagnose nothing.
 ----------------------------------------------------------------------
               precision    recall  f1-score   support
