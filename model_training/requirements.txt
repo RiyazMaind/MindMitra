@@ -1,0 +1,8 @@
+# MindMitra Model 1 - notebook dependencies
+pandas
+numpy
+matplotlib
+seaborn
+scikit-learn
+joblib
+jupyter
