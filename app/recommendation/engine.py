@@ -15,7 +15,16 @@ optional ``profile`` whose ``personalized_score`` method contributes a
 history term.  Weights and an engine version are recorded so every
 recommendation is explainable and reproducible.
 
-See docs/RECOMMENDATION_ENGINE.md.
+Phase C (Model 2, ``app.advisor``) plugs in through an optional
+``model2`` helpfulness predictor plus an optional ``history``
+(:class:`app.advisor.OutcomeHistory`).  When the request carries a
+Model 1 sensor-pattern *state* that is known, at or above the
+confidence floor, and the predictor is present, each candidate's score
+is blended with the predicted helpfulness for this student in this
+state — capped by ``MODEL2["blend_weight"]``.  The state is context
+only: candidates are still filtered by the student-selected need and
+available time first, and without a state (or artifact) behaviour is
+exactly Phase A/B.  See docs/RECOMMENDATION_ENGINE.md.
 """
 
 from __future__ import annotations
@@ -25,7 +34,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from app.activities import Activity, ActivityCatalog, default_catalog
-from app.config import RECOMMENDATION
+from app.config import MODEL2, RECOMMENDATION
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,10 @@ class RecommendationRequest:
     preferences: Sequence[str] = ()
     excluded_activity_ids: Sequence[str] = ()
     quality_status: str = "unknown"
+    # Model 1 sensor-pattern category for the current window, when a
+    # state estimator produced one.  Context only, never a diagnosis.
+    state: Optional[str] = None
+    state_confidence: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +90,8 @@ class Recommendation:
     recommended: Optional[ScoredActivity]
     alternatives: Tuple[ScoredActivity, ...] = ()
     reason: str = ""
+    state: Optional[str] = None
+    state_confidence: Optional[float] = None
 
     def to_dict(self) -> dict:
         return {
@@ -88,6 +103,8 @@ class Recommendation:
             "recommended": self.recommended.to_dict() if self.recommended else None,
             "alternatives": [a.to_dict() for a in self.alternatives],
             "reason": self.reason,
+            "state": self.state,
+            "state_confidence": self.state_confidence,
         }
 
 
@@ -104,12 +121,16 @@ class RecommendationEngine:
         *,
         config: Optional[Mapping[str, Any]] = None,
         profile=None,
+        model2=None,
+        history=None,
     ) -> None:
         self.catalog = catalog if catalog is not None else default_catalog()
         self.config = dict(RECOMMENDATION)
         if config:
             self.config.update(config)
         self.profile = profile
+        self.model2 = model2
+        self.history = history
 
     # ── public API ───────────────────────────────────────────────────
 
@@ -131,6 +152,8 @@ class RecommendationEngine:
             )
             fallback_used = bool(candidates)
 
+        state = self._effective_state(request)
+
         personalized = False
         if self.profile is not None:
             personalized = any(
@@ -139,14 +162,20 @@ class RecommendationEngine:
                 for a in candidates
             )
 
-        scored = [self._score(activity, request) for activity in candidates]
+        scored = [self._score(activity, request, state) for activity in candidates]
         scored.sort(key=lambda s: (-s.score, s.activity_id))
 
-        method = (
-            self.config["personalized_engine_version"]
-            if personalized
-            else self.config["engine_version"]
-        )
+        # Only claim the Model 2 method (and record the state context)
+        # when at least one candidate was actually re-ranked with it.
+        blended = any("helpfulness_fit" in s.breakdown for s in scored)
+        used_state = state if blended else None
+
+        if blended:
+            method = MODEL2["engine_version"]
+        elif personalized:
+            method = self.config["personalized_engine_version"]
+        else:
+            method = self.config["engine_version"]
 
         if not scored:
             return Recommendation(
@@ -159,6 +188,10 @@ class RecommendationEngine:
                 reason=(
                     "No activity fits the selected need and available time; "
                     "suggest the student choose a short break."
+                ),
+                state=used_state,
+                state_confidence=(
+                    request.state_confidence if used_state is not None else None
                 ),
             )
 
@@ -187,12 +220,29 @@ class RecommendationEngine:
             recommended=recommended,
             alternatives=alternatives,
             reason=reason,
+            state=used_state,
+            state_confidence=(
+                request.state_confidence if used_state is not None else None
+            ),
         )
 
     # ── scoring ──────────────────────────────────────────────────────
 
+    def _effective_state(self, request: RecommendationRequest) -> Optional[str]:
+        """The state to use as context, or None for Phase A/B behaviour."""
+        state = request.state
+        if state is None or state not in MODEL2["state_labels"]:
+            return None
+        confidence = request.state_confidence
+        if confidence is not None and confidence < float(
+            MODEL2["min_state_confidence"]
+        ):
+            return None  # the estimator itself is unsure: ignore the state
+        return state
+
     def _score(
-        self, activity: Activity, request: RecommendationRequest
+        self, activity: Activity, request: RecommendationRequest,
+        state: Optional[str] = None,
     ) -> ScoredActivity:
         cfg = self.config
         duration = activity.suggested_duration(request.available_time_seconds)
@@ -221,10 +271,22 @@ class RecommendationEngine:
             weights["history_fit"] = cfg.get("weight_history", 0.6)
 
         total_weight = sum(weights.values()) or 1.0
-        score = sum(components[k] * weights[k] for k in components) / total_weight
+        base_score = sum(components[k] * weights[k] for k in components) / total_weight
+
+        score = _clip(base_score)
+        if state is not None and self.model2 is not None:
+            helpfulness = self._helpfulness_fit(activity, request, state)
+            if helpfulness is not None:
+                blend = float(MODEL2["blend_weight"])
+                score = _clip((1.0 - blend) * base_score + blend * helpfulness)
+                components["helpfulness_fit"] = helpfulness
 
         breakdown = MappingProxyType(dict(components))
-        reason = self._reason(activity, duration, request.need, components, has_history)
+        reason = self._reason(
+            activity, duration, request.need, components, has_history,
+            state=state if (state is not None and "helpfulness_fit" in components)
+            else None,
+        )
         return ScoredActivity(
             activity_id=activity.activity_id,
             name=activity.name,
@@ -268,6 +330,31 @@ class RecommendationEngine:
         score = self.profile.personalized_score(activity.activity_id, request.need)
         return None if score is None else _clip(score)
 
+    def _helpfulness_fit(
+        self, activity: Activity, request: RecommendationRequest, state: str
+    ) -> Optional[float]:
+        """Model 2's predicted helpfulness for this student in this state."""
+        if self.model2 is None:
+            return None
+        from app.advisor import AdvisorContext, build_feature_row
+
+        history_lookup = self.history.lookup if self.history is not None else None
+        try:
+            row = build_feature_row(
+                AdvisorContext(
+                    state=state,
+                    need=request.need,
+                    available_time_seconds=request.available_time_seconds,
+                ),
+                activity_id=activity.activity_id,
+                history_lookup=history_lookup,
+            )
+        except ValueError:
+            # Activity unknown to the Model 2 schema (e.g. a custom
+            # catalogue): keep Phase A/B scoring for this candidate.
+            return None
+        return _clip(float(self.model2.predict(row)))
+
     @staticmethod
     def _reason(
         activity: Activity,
@@ -275,6 +362,7 @@ class RecommendationEngine:
         need: str,
         components: Mapping[str, float],
         has_history: bool = False,
+        state: Optional[str] = None,
     ) -> str:
         parts = [f"Suited to your selected need '{need}'"]
         parts.append(f"about {max(1, duration // 60)} min" if duration >= 60
@@ -283,6 +371,11 @@ class RecommendationEngine:
             parts.append("matches your preferences")
         if has_history:
             parts.append("supported by your past sessions")
+        if state is not None:
+            parts.append(
+                f"recent sensor pattern '{state}' used as context with your "
+                "past sessions"
+            )
         return "; ".join(parts) + "."
 
 
