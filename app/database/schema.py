@@ -146,8 +146,20 @@ CREATE INDEX IF NOT EXISTS idx_responses_activity ON activity_responses (activit
 """
 
 
+_MIGRATION_2 = """
+ALTER TABLE sessions ADD COLUMN state_label TEXT;
+ALTER TABLE sessions ADD COLUMN state_confidence REAL;
+ALTER TABLE recommendations ADD COLUMN state_label TEXT;
+"""
+
+
 MIGRATIONS: Tuple[Migration, ...] = (
     Migration(version=1, name="initial_closed_loop_schema", sql=_MIGRATION_1),
+    # Model 2 state context (docs/DATA_MODEL.md): the Model 1
+    # sensor-pattern category observed at session start, and the state
+    # context a recommendation was made under.  NULL everywhere means
+    # "no state was used" — legacy rows are untouched.
+    Migration(version=2, name="model2_state_context_columns", sql=_MIGRATION_2),
 )
 
 

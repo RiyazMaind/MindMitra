@@ -18,6 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from app.advisor.history import StateOutcome
 from app.database.schema import initialize
 from app.personalization import ActivityOutcome, PersonalizationProfile
 from app.response import ResponseAnalysis
@@ -83,7 +84,12 @@ class Database:
         firmware_version: Optional[str] = None,
         contract_version: Optional[str] = None,
         started_at: Optional[str] = None,
+        state_label: Optional[str] = None,
+        state_confidence: Optional[float] = None,
     ) -> str:
+        """Create a session; ``state_label`` is the Model 1
+        sensor-pattern category observed at session start (context
+        only, NULL when no state was estimated)."""
         if student_id is not None:
             self.upsert_student(student_id)
         self.conn.execute(
@@ -92,8 +98,8 @@ class Database:
                 session_id, student_id, started_at, need,
                 available_time_seconds, context_json, quality_status,
                 recommendation_method, device, firmware_version,
-                contract_version
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contract_version, state_label, state_confidence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -107,6 +113,8 @@ class Database:
                 device,
                 firmware_version,
                 contract_version,
+                state_label,
+                state_confidence,
             ),
         )
         self.conn.commit()
@@ -195,14 +203,17 @@ class Database:
         quality_status: Optional[str] = None,
         accepted: Optional[bool] = None,
         created_at: Optional[str] = None,
+        state_label: Optional[str] = None,
     ) -> int:
+        """Log one recommendation; ``state_label`` records the Model 1
+        state context it was made under (NULL when none was used)."""
         cur = self.conn.execute(
             """
             INSERT INTO recommendations (
                 session_id, student_id, created_at, need,
                 available_time_seconds, activity_id, score, rank, reason,
-                method, quality_status, accepted, accepted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                method, quality_status, accepted, accepted_at, state_label
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
@@ -218,6 +229,7 @@ class Database:
                 quality_status,
                 _bool_to_int(accepted),
                 _utc_now() if accepted else None,
+                state_label,
             ),
         )
         self.conn.commit()
@@ -354,6 +366,35 @@ class Database:
     def load_profile(self, student_id: str) -> PersonalizationProfile:
         """Build a :class:`PersonalizationProfile` from stored outcomes."""
         return PersonalizationProfile(student_id, outcomes=self.load_outcomes(student_id))
+
+    def load_state_outcomes(self, student_id: str) -> List[StateOutcome]:
+        """Load past outcomes joined with each session's Model 1 state.
+
+        Feeds :class:`app.advisor.OutcomeHistory` — the "what helped
+        this student in moments like this" lookup.  Sessions recorded
+        without a state yield ``state=None`` (counted under need only).
+        """
+        rows = self.conn.execute(
+            """
+            SELECT r.activity_id, r.need, s.state_label AS state,
+                   r.subjective_score, r.completed
+            FROM activity_responses AS r
+            LEFT JOIN sessions AS s ON s.session_id = r.session_id
+            WHERE r.student_id = ?
+            ORDER BY r.response_id
+            """,
+            (student_id,),
+        ).fetchall()
+        return [
+            StateOutcome(
+                activity_id=row["activity_id"],
+                need=row["need"] or "",
+                state=row["state"],
+                subjective_score=row["subjective_score"],
+                completed=bool(row["completed"]),
+            )
+            for row in rows
+        ]
 
     def recent_responses(self, student_id: str, *, limit: int = 20) -> List[sqlite3.Row]:
         return self.conn.execute(
