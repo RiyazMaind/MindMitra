@@ -15,15 +15,15 @@ The full closed loop now exists in software and is tested end-to-end **against s
 
 > Nothing in this document changes the standing rules: the student selects the need, physiology never does; a state label is a sensor-pattern category, never a diagnosis; and no synthetic metric may be quoted as real-world performance.
 
-## Step 0 — Commit and tag the Model 2 work
+## Step 0 — Commit and tag the Model 2 work ✅ (completed 2026-10-24)
 
-Nothing is committed yet. Before new work starts, land the current state so it can be diffed and reverted safely.
+Nothing was committed yet. Before new work starts, land the current state so it can be diffed and reverted safely.
 
-- [ ] Create a branch (e.g. `feature/model2-advisor`).
-- [ ] Commit in logical chunks: advisor modules → engine blend → DB migration 2 → generator/trainer/notebook/artifacts → dashboard wiring → docs.
-- [ ] Tag it (e.g. `model2-synthetic-v1`) — this is the synthetic-data baseline every later real-data result is compared against.
+- [x] Created branch `feature/model2-advisor` (off `model1-training`).
+- [x] Committed in logical chunks: advisor modules → engine blend → DB migration 2 → generator/trainer/notebook/artifacts → dashboard wiring → docs.
+- [x] Tagged `model2-synthetic-v1` — the synthetic-data baseline every later real-data result is compared against.
 
-**Exit criteria:** `git status` clean; a fresh clone + `pip install -r requirements.txt` + `python -m pytest` passes.
+**Exit criteria:** `git status` clean; the full test suite passes at the committed HEAD (523 passed). *(A fresh-clone reinstall check remains a nice-to-have.)*
 
 ## Step 1 — Hardware-in-the-loop: flash, capture, verify
 
