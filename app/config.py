@@ -527,6 +527,37 @@ PERSONALIZATION = {
 }
 
 
+# ── Model 2 advisor (helpfulness predictor, Phase C) ────────────────
+# Model 2 predicts how helpful an activity is likely to be for THIS
+# student given the Model 1 sensor-pattern category (NORMAL / MEDIUM /
+# NOT_NORMAL), the student-selected need, the activity, and the
+# student's own past outcomes.  Policy constraints (docs/
+# RECOMMENDATION_ENGINE.md):
+#   - The student-selected need stays primary.  Model 2 only re-ranks
+#     activities that already fit the selected need and available time;
+#     the state is a context signal, never a diagnosis or a need.
+#   - Without a state, a state below the confidence floor, or a missing
+#     artifact, the engine falls back to Phase A/B behaviour exactly.
+#   - Blend weight caps how far Model 2 may move a score; every logged
+#     recommendation records the method and the state context used.
+MODEL2 = {
+    "engine_version": "rules-model2blend-v1",
+    "blend_weight": 0.4,                  # max influence of Model 2 on a score
+    "state_labels": ("NORMAL", "MEDIUM", "NOT_NORMAL"),
+    "min_state_confidence": 0.4,          # below this, ignore the state
+    # Neutral priors used before the student has enough history.
+    "prior_score": 0.5,
+    "prior_weight": 3.0,
+    # Time feature: available time is normalized by this cap and clipped.
+    "time_cap_seconds": 900,
+    # Artifacts (relative to model_training/artifacts; env overrides win).
+    "artifact_filename": "activity_helpfulness_regressor.joblib",
+    "artifact_env_var": "MINDMITRA_MODEL2_ARTIFACT",
+    "state_artifact_filename": "mindmitra_state_classifier.joblib",
+    "state_artifact_env_var": "MINDMITRA_MODEL1_ARTIFACT",
+}
+
+
 # ── Response analysis (pre/post comparison) ─────────────────────────
 # Subjective feedback and physiological response are computed and stored
 # separately.  A physiological change is an observation, not proof that
