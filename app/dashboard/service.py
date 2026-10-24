@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any, List, Mapping, Optional, Sequence
 
 from app.activities import Activity, ActivityCatalog, default_catalog
+from app.advisor import HelpfulnessPredictor, OutcomeHistory, StateEstimator
 from app.database import Database
 from app.processing.features import (
     WindowFeatures,
@@ -131,10 +132,30 @@ class DashboardService:
         *,
         catalog: Optional[ActivityCatalog] = None,
         engine_config: Optional[Mapping[str, Any]] = None,
+        state_estimator: Optional[StateEstimator] = None,
+        model2: Optional[HelpfulnessPredictor] = None,
     ) -> None:
         self.db = db
         self.catalog = catalog if catalog is not None else default_catalog()
         self.engine_config = dict(engine_config) if engine_config else None
+        # Model 2 advisor (optional): with both components present, the
+        # pre window's sensor-pattern state and the student's past
+        # outcomes re-rank need-fitting activities; otherwise the
+        # closed loop is exactly Phase A/B (docs/RECOMMENDATION_ENGINE.md).
+        self.state_estimator = state_estimator
+        self.model2 = model2
+
+    @classmethod
+    def with_advisor(cls, db: Database, **kwargs) -> "DashboardService":
+        """Construct the service with the default Model 1 + Model 2
+        artifacts loaded (``model_training/artifacts``; environment
+        overrides: ``MINDMITRA_MODEL1_ARTIFACT``,
+        ``MINDMITRA_MODEL2_ARTIFACT``).  Missing artifacts degrade
+        gracefully to the Phase A/B closed loop."""
+        from app.advisor import load_default_advisor
+
+        estimator, predictor = load_default_advisor()
+        return cls(db, state_estimator=estimator, model2=predictor, **kwargs)
 
     # ── read helpers ─────────────────────────────────────────────────
 
@@ -154,6 +175,15 @@ class DashboardService:
     def profile_score(self, student_id: str, activity_id: str, need: str):
         profile = self.db.load_profile(student_id)
         return profile.personalized_score(activity_id, need)
+
+    def advisor_history(self, student_id: str) -> OutcomeHistory:
+        """This student's past outcomes, keyed by (activity, state/need).
+
+        Feeds Model 2's history features: "what helped this student in
+        moments like this".  Sessions recorded without a state are
+        counted under their need only.
+        """
+        return OutcomeHistory(self.db.load_state_outcomes(student_id))
 
     # ── session lifecycle ────────────────────────────────────────────
 
@@ -190,9 +220,19 @@ class DashboardService:
         )
         quality_status = _quality_status(pre_window)
 
+        # Model 2 context: the Model 1 sensor-pattern category of the
+        # pre window, when an estimator is wired in.  This is a
+        # category of sensor pattern used only to re-rank need-fitting
+        # activities — never a diagnosis and never a student need.
+        prediction = None
+        if self.state_estimator is not None:
+            prediction = self.state_estimator.predict(pre_capture.readings)
+
         profile = self.db.load_profile(student_id)
+        history = self.advisor_history(student_id) if self.model2 else None
         engine = RecommendationEngine(
-            self.catalog, config=self.engine_config, profile=profile
+            self.catalog, config=self.engine_config, profile=profile,
+            model2=self.model2, history=history,
         )
         recommendation = engine.recommend(
             RecommendationRequest(
@@ -202,6 +242,8 @@ class DashboardService:
                 context=ctx,
                 preferences=tuple(preferences),
                 quality_status=quality_status,
+                state=prediction.label if prediction else None,
+                state_confidence=prediction.confidence if prediction else None,
             )
         )
 
@@ -214,6 +256,8 @@ class DashboardService:
             quality_status=quality_status,
             recommendation_method=recommendation.method,
             device=pre_capture.device or DEFAULT_DEVICE,
+            state_label=prediction.label if prediction else None,
+            state_confidence=prediction.confidence if prediction else None,
         )
         recommendation_id = self._log_recommendation(
             session_id=session_id,
@@ -362,6 +406,7 @@ class DashboardService:
                 method=recommendation.method,
                 quality_status=quality_status,
                 accepted=True,
+                state_label=recommendation.state,
             )
         for offset, alt in enumerate(recommendation.alternatives, start=2):
             self.db.log_recommendation(
@@ -376,5 +421,6 @@ class DashboardService:
                 method=recommendation.method,
                 quality_status=quality_status,
                 accepted=False,
+                state_label=recommendation.state,
             )
         return main_id
