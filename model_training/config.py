@@ -85,3 +85,24 @@ CANDIDATE_FEATURES = [
 def ensure_directories() -> None:
     """Create the folders the notebook writes to."""
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# --- Model 2: activity helpfulness predictor (Phase C) ---------------
+# Synthetic interaction dataset (generate_interactions_dataset.py) and
+# the trained helpfulness regressor (train_model2.py).  The artifact
+# filename must stay in sync with app.config.MODEL2["artifact_filename"].
+INTERACTIONS_LOGGED_FILENAME = "mindmitra_activity_interactions.csv"
+INTERACTIONS_FULLINFO_FILENAME = "mindmitra_activity_interactions_fullinfo.csv"
+INTERACTIONS_LOGGED_PATH = DATA_DIR / INTERACTIONS_LOGGED_FILENAME
+INTERACTIONS_FULLINFO_PATH = DATA_DIR / INTERACTIONS_FULLINFO_FILENAME
+INTERACTIONS_MANIFEST_PATH = DATA_DIR / "README_interactions.md"
+
+MODEL2_SEED = 42
+MODEL2_N_STUDENTS = 60
+MODEL2_SESSIONS_PER_STUDENT = 24
+
+MODEL2_ARTIFACT_FILENAME = "activity_helpfulness_regressor.joblib"
+MODEL2_METADATA_FILENAME = "model2_metadata.json"
+MODEL2_METRICS_FILENAME = "model2_metrics.json"
+MODEL2_IMPORTANCE_FILENAME = "model2_feature_importance.csv"
+MODEL2_ARTIFACT_PATH = ARTIFACTS_DIR / MODEL2_ARTIFACT_FILENAME
