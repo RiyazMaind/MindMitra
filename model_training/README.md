@@ -48,8 +48,36 @@ set MINDMITRA_ARTIFACTS_DIR=C:\path\to\artifacts
 
 ## Status
 
-- [x] Phase 1 — Project setup
-- [ ] Phases 2–9 — see `roadmap.md`
+- [x] Phase 1 - Project setup
+- [ ] Phases 2-9 - see `roadmap.md`
+
+## Model 2 - activity helpfulness recommendation
+
+Model 2 takes Model 1's output plus a student's own session history and
+recommends an activity: it predicts expected helpfulness in [0, 1] for a
+candidate `(sensor-pattern state, need, activity)` with per-student history
+features, and the app's recommendation engine blends that prediction into the
+rule-based score (need stays primary; the state is context only - see
+`docs/RECOMMENDATION_ENGINE.md`).
+
+| Piece | Where |
+|---|---|
+| Synthetic interaction dataset | `generate_interactions_dataset.py` -> `data/mindmitra_activity_interactions*.csv` + `data/README_interactions.md` |
+| Training + offline policy evaluation | `train_model2.py` -> `artifacts/activity_helpfulness_regressor.joblib`, `artifacts/model2_*.json` |
+| Notebook (run all) | `notebooks/MindMitra_Activity_Recommendation.ipynb` |
+| Shared feature schema (train = serve) | `../app/advisor/features.py` |
+| Serving | `../app/advisor/`, `DashboardService.with_advisor(db)` |
+
+```bash
+python model_training/generate_interactions_dataset.py   # rebuild synthetic CSVs
+python model_training/train_model2.py                    # train, evaluate, save artifacts
+```
+
+**Limitation (same as Model 1):** the current interaction dataset is synthetic,
+generated from a documented hidden ground truth. The offline policy report
+(rules vs history vs Model 2 vs oracle) validates the pipeline only; it is not
+a real-world effectiveness claim. Retrain on logged app sessions
+(`docs/DATA_MODEL.md`) before any deployment claim.
 
 ## Important limitations
 

@@ -87,15 +87,63 @@ When any candidate has history, the engine switches to the personalized engine v
 
 A session with no feedback and unreliable sensor windows contributes no score observation, so it cannot distort rankings.
 
-## Phase C — machine learning (not implemented)
+## Phase C — Model 2 helpfulness predictor (implemented on synthetic data)
 
-Only after enough real interaction data has been collected should a contextual-bandit or other suitable recommender be evaluated against the rule-based/personalized baseline, with a clear evaluation plan. **Stress classification is not the core model.** WESAD may be used *separately* for signal-processing experiments, but MindMitra's personalization model must be based on relevant **activity-response** data collected by MindMitra.
+`app.advisor` + `model_training/train_model2.py` implement a **helpfulness
+predictor**: given the Model 1 sensor-pattern category (NORMAL / MEDIUM /
+NOT_NORMAL), the student-selected need, a candidate activity, and this
+student's own shrunk history, it predicts expected helpfulness in [0, 1].
+The engine blends it into the rule-based score, capped by
+`MODEL2["blend_weight"]`:
+
+```
+final = (1 - w) * rules_score + w * predicted_helpfulness,   w = blend_weight
+```
+
+Policy constraints (all enforced by tests):
+
+- **The need stays primary.** Model 2 only re-ranks candidates that already
+  pass the need/time filters; it can never introduce or smuggle back an
+  activity (exclusions, suitability and time bounds are decided before it
+  runs).
+- **The state is context, never a diagnosis.** A sensor-pattern label alone
+  never drives a recommendation; without a state, with an unknown label,
+  below the confidence floor (`MODEL2["min_state_confidence"]`), or with a
+  missing artifact, behaviour is exactly Phase A/B.
+- **Explainable and recorded.** The method (`rules-model2blend-v1`), the
+  state context, and the `helpfulness_fit` score component are recorded with
+  every recommendation (schema migration 2 adds `state_label` /
+  `state_confidence` to sessions and `state_label` to recommendations).
+- **History is personal and leak-free.** History features come from this
+  student's earlier sessions keyed by (activity, state) and (activity, need),
+  shrunk toward a neutral prior like Phase B; missing feedback never counts
+  as a zero.
+- **Train = serve.** The feature schema lives in `app/advisor/features.py`
+  and is used by both the trainer and the engine; the artifact stores its
+  schema and `HelpfulnessPredictor.load` refuses a mismatch.
+
+Enabling it (artifacts live in `model_training/artifacts`):
+
+```python
+service = DashboardService.with_advisor(db)   # loads Model 1 + Model 2
+# or explicitly:
+estimator, predictor = load_default_advisor()
+DashboardService(db, state_estimator=estimator, model2=predictor)
+```
+
+**Data honesty.** The current training set is *simulated* by
+`model_training/generate_interactions_dataset.py` from a documented hidden
+ground truth (a category × state benefit table plus per-student affinities).
+The offline policy report (rules-only vs history-only vs Model 2 vs the
+simulator's oracle) validates the pipeline only; it is **not** a real-world
+effectiveness claim. The first real deployment step is to retrain on logged
+app sessions (`docs/DATA_MODEL.md`) and re-run the same evaluation.
 
 ## Learning roadmap
 
 1. Rules and transparent scoring (Phase A). *Implemented.*
 2. Per-student historical averages with shrinkage and minimum sample counts (Phase B). *Implemented.*
-3. Offline evaluation against a non-personalized baseline. *Planned.*
-4. Only after adequate data: a model or contextual bandit, with safeguards and a documented evaluation plan. *Planned.*
+3. Offline evaluation against a non-personalized baseline. *Implemented (synthetic full-information simulator; see Phase C).*
+4. Only after adequate data: a model or contextual bandit, with safeguards and a documented evaluation plan. *Phase C implemented on synthetic data; retrain on logged sessions before deployment.*
 
 Never claim that a physiological change proves an activity caused a wellbeing improvement.

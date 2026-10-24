@@ -9,17 +9,18 @@ MindMitra is **not** a stress classifier or a medical device. The student explic
 1. [Project Overview](PROJECT_OVERVIEW.md) — goals, scope, and what the project does not claim.
 2. [Architecture](ARCHITECTURE.md) — hardware-to-software data flow and software boundaries.
 3. [Implementation Roadmap](ROADMAP.md) — phased plan from reliable serial data to closed-loop personalization.
-4. [Data Contract](DATA_CONTRACT.md) — current ESP32 CSV format and host-side record.
-5. [Sensor Processing](SENSOR_PROCESSING.md) — signal-quality checks, baselines, features, and motion artifacts.
-6. [Data Quality](DATA_QUALITY.md) — implemented validation/quality checks and thresholds.
-7. [Windowed Features](FEATURES.md) — implemented windowed feature extraction, units, and flags.
-8. [Movement and Study Sessions](MOVEMENT_SESSION.md) — rolling-window movement classification, study-session timer, and break reminders.
-9. [Recommendation Engine](RECOMMENDATION_ENGINE.md) — needs, activity catalogue, Phase A rules, response analysis, Phase B personalization.
-10. [Data Model](DATA_MODEL.md) — SQLite schema, migrations, and session logging.
-11. [Testing and Evaluation](TESTING.md) — unit, integration, hardware, and controlled evaluation.
-12. [Safety, Privacy, and Ethics](SAFETY_PRIVACY.md) — limitations and data minimization.
-13. [Development Setup](DEVELOPMENT_SETUP.md) — Python workflow and hardware setup.
-14. [Architecture Decisions](DECISIONS.md) — decisions and assumptions to keep explicit.
+4. [Next Steps](NEXT_STEPS.md) — the prioritized plan from here: real hardware, real sessions, honest retraining.
+5. [Data Contract](DATA_CONTRACT.md) — current ESP32 CSV format and host-side record.
+6. [Sensor Processing](SENSOR_PROCESSING.md) — signal-quality checks, baselines, features, and motion artifacts.
+7. [Data Quality](DATA_QUALITY.md) — implemented validation/quality checks and thresholds.
+8. [Windowed Features](FEATURES.md) — implemented windowed feature extraction, units, and flags.
+9. [Movement and Study Sessions](MOVEMENT_SESSION.md) — rolling-window movement classification, study-session timer, and break reminders.
+10. [Recommendation Engine](RECOMMENDATION_ENGINE.md) — needs, activity catalogue, Phase A rules, response analysis, Phase B personalization, Model 2 (Phase C) blending.
+11. [Data Model](DATA_MODEL.md) — SQLite schema, migrations, and session logging.
+12. [Testing and Evaluation](TESTING.md) — unit, integration, hardware, and controlled evaluation.
+13. [Safety, Privacy, and Ethics](SAFETY_PRIVACY.md) — limitations and data minimization.
+14. [Development Setup](DEVELOPMENT_SETUP.md) — Python workflow and hardware setup.
+15. [Architecture Decisions](DECISIONS.md) — decisions and assumptions to keep explicit.
 
 ## Current prototype status
 
@@ -32,7 +33,7 @@ MindMitra is **not** a stress classifier or a medical device. The student explic
 - Rolling-window movement classification (`app/processing/movement.py`) and the study-session timer with once-per-interval break reminders (`app/dashboard/study_session.py`, `app/dashboard/activity_tracker.py`) are implemented and tested with simulated streams; thresholds are provisional pending hardware calibration (docs/MOVEMENT_SESSION.md). Brief typing/wrist movement never resets the session; only confirmed sustained activity does. This is motion classification only - posture is never confirmed from the wrist sensor.
 - The Streamlit dashboard (`app/dashboard/app.py`) is a live readout of the raw device stream plus the activity banner (steps, movement state, sensor status, study-session clock and break reminder); the port/baud come from `app.config.ESP32` and can be overridden with `MINDMITRA_PORT`/`MINDMITRA_BAUD`, and a sidebar selects the data source (real serial or simulator demo scenes, including "Typing at a desk"). The UI-free closed-loop orchestration remains in `app/dashboard/service.py`. Serial parsing is unit-tested with fakes but not yet verified on physical hardware.
 - Reference firmware (`firmware/esp32_s3_mindmitra/`) streams the documented 11-field contract at 115200 baud / ~25 Hz with a `#`-prefixed diagnostics channel; its output format is tested (`tests/test_firmware_output.py`) but the firmware has not been flashed and verified against the physical board here.
-- Per-student baselines, BLE, and Phase C (contextual bandit / ML) remain planned. MindMitra does not estimate a "stress state"; there is no stress classifier in the codebase.
+- Per-student baselines, BLE, and hardware validation of Model 1 remain planned. Phase C is implemented as **Model 2**, an activity-helpfulness predictor (`app/advisor/`, `model_training/train_model2.py`) that re-ranks need-fitting recommendations using the Model 1 sensor-pattern category plus the student's own history — currently trained on **synthetic** interaction data, with the state treated as context only. MindMitra does not estimate a "stress state"; there is no stress classifier in the codebase.
 
 ## Documentation rules
 

@@ -9,6 +9,8 @@ Schema `app/database/schema.py`, repository/session logging `app/database/reposi
 - The schema version is tracked with SQLite's `PRAGMA user_version`.
 - `MIGRATIONS` is an ordered tuple of `Migration(version, name, sql)`. Applied migrations are never re-run; `migrate()` returns the resulting version.
 - Migrations are **strictly additive**: tables use `CREATE TABLE IF NOT EXISTS`, each migration runs in its own transaction, and existing data is **never dropped or reset**.
+- **Migration 2 — `model2_state_context_columns` (Model 2, additive).** Adds `state_label TEXT` and `state_confidence REAL` to `sessions` (the Model 1 sensor-pattern category observed at session start — context only, never a diagnosis) and `state_label TEXT` to `recommendations` (the state context the recommendation was made under; NULL when none was used, e.g. Phase A/B recommendations). `Database.load_state_outcomes(student_id)` joins responses with their session's state and returns `app.advisor.StateOutcome` records, which feed Model 2's per-student `(activity, state)` / `(activity, need)` history features. Old rows keep NULL in the new columns; nothing is dropped or rewritten.
+
 - To evolve the schema, append a new `Migration` with the next version. Do not edit an already-released migration.
 - `connect(path)` opens a connection with foreign keys enabled; `initialize(path)` opens and migrates.
 
