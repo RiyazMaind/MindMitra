@@ -27,6 +27,11 @@ from app.sensors.storage import RawCsvStore
 FIXTURE = os.path.join(
     os.path.dirname(__file__), "fixtures", "esp32_s3_mindmitra_sample.csv"
 )
+REAL_FIXTURE = os.path.join(
+    os.path.dirname(__file__),
+    "fixtures",
+    "esp32_s3_mindmitra_real_20261026.csv",
+)
 FIRMWARE_CONFIG = (
     Path(__file__).resolve().parents[1]
     / "firmware"
@@ -37,6 +42,11 @@ FIRMWARE_CONFIG = (
 
 def _fixture_lines():
     with open(FIXTURE, "r", encoding="utf-8") as handle:
+        return handle.readlines()
+
+
+def _real_fixture_lines():
+    with open(REAL_FIXTURE, "r", encoding="utf-8") as handle:
         return handle.readlines()
 
 
@@ -88,6 +98,41 @@ def test_diagnostic_lines_are_never_data():
             outcome = parse_line(line)
             assert outcome.status == ParseStatus.SKIPPED
             assert outcome.reading is None
+
+
+# ── Real captured fixture (flashed ESP32-S3, COM6, 2026-10-26) ────────
+
+
+def test_real_capture_fixture_matches_contract():
+    """A real device capture must match the host contract exactly."""
+    lines = _real_fixture_lines()
+    counts = {}
+    data_lines = []
+    header_lines = []
+    for line in lines:
+        outcome = parse_line(line)
+        counts[outcome.status] = counts.get(outcome.status, 0) + 1
+        if outcome.status == ParseStatus.OK:
+            data_lines.append(line)
+        elif outcome.status == ParseStatus.HEADER:
+            header_lines.append(line)
+
+    assert counts[ParseStatus.OK] == 10
+    assert counts[ParseStatus.HEADER] == 1
+    assert counts[ParseStatus.SKIPPED] == 10  # boot/status/heartbeat diagnostics
+    assert counts.get(ParseStatus.MALFORMED, 0) == 0
+    assert counts.get(ParseStatus.WRONG_FIELD_COUNT, 0) == 0
+
+    assert header_lines[0].rstrip("\r\n") == HEADER_ROW
+    assert all(len(line.rstrip("\r\n").split(",")) == 11 for line in data_lines)
+
+    bpm_values = [float(line.split(",")[2]) for line in data_lines]
+    assert any(value == 0 for value in bpm_values)  # beat-estimator warm-up
+    assert any(value > 0 for value in bpm_values)   # genuine beat estimate
+
+    text = "".join(lines)
+    assert "# firmware=esp32-s3-mindmitra-0.1.0 contract=esp32-11field-v1" in text
+    assert "# sensor max30102=ok mpu6050=ok whoami=0x70 gsr=ok" in text
 
 
 # ── Ingestion / collector over the firmware fixture ──────────────────

@@ -1,0 +1,25 @@
+{
+  "schema": "mindmitra.capture-fixture-manifest.v1",
+  "fixture": "esp32_s3_mindmitra_real_20261026.csv",
+  "source_session_id": "session-20261026T085429-8b0679ad",
+  "source_manifest": "session-20261026T085429-8b0679ad.csv.manifest.json",
+  "description": "Real ESP32-S3 serial excerpt: boot diagnostics, header, heartbeat diagnostics, and 10 data rows (4 with bpm=0 during beat-estimator warm-up, 6 with bpm=71.4). Used by tests/test_firmware_output.py.",
+  "device": {
+    "name": "ESP32-S3",
+    "chip": "ESP32-S3 (QFN56) revision v0.2",
+    "mac": "14:c1:9f:c8:c2:0c",
+    "usb_vid_pid": "303A:1001",
+    "embedded_psram": "8MB (AP_3v3)"
+  },
+  "firmware": {
+    "version": "esp32-s3-mindmitra-0.1.0",
+    "contract_version": "esp32-11field-v1",
+    "toolchain": "arduino-cli 1.5.1",
+    "esp32_core": "3.3.12",
+    "sparkfun_max3010x_library": "1.1.2",
+    "fqbn": "esp32:esp32:esp32s3:CDCOnBoot=cdc",
+    "flash_verified": true
+  },
+  "contract_version": "esp32-11field-v1",
+  "captured_at_utc": "2026-10-26T08:54:29.148165+00:00"
+}

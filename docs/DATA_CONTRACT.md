@@ -125,7 +125,14 @@ Keep these separate when reporting status:
   diagnostics, malformed/short rows, and `nan`/missing values are handled by
   `parse_line`, `SerialCapture`, and the collector, and covered by automated
   tests using representative firmware lines.
-- **Hardware (not verified here):** flashing the ESP32-S3, confirming the three
-  sensors initialise, and consuming a live stream through `SerialCapture` on the
-  real port. Do not describe the firmware as working on hardware until that has
-  been done and the captured output inspected.
+- **Hardware (verified on one ESP32-S3, 2026-10-26):** the firmware was
+  flashed, all three sensors initialised, and a live 180 s stream was
+  consumed through `SerialCapture`. The device header matched `HEADER_ROW`
+  byte-for-byte, all 4502 accepted rows had 11 fields and parsed OK, and
+  there were 0 rejected/wrong-field/malformed rows (one 576 ms device-time
+  gap). A real excerpt is checked in as
+  `tests/fixtures/esp32_s3_mindmitra_real_20261026.csv`.
+  **Still open:** `bpm` is not validated against a reference pulse count,
+  GSR contact/baseline was unstable, and motion scales remain provisional.
+  Do not treat the numeric measurements as calibrated because the stream
+  contract is verified.

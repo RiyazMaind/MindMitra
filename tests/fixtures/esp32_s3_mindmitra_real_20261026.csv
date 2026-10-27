@@ -1,0 +1,21 @@
+# info boot
+# firmware=esp32-s3-mindmitra-0.1.0 contract=esp32-11field-v1 device=ESP32-S3 baud=115200 sample_hz=25
+# sensor max30102=ok mpu6050=ok whoami=0x70 gsr=ok
+# max30102 regs mode=0x03 fifocfg=0x1F red=0x1F ir=0x1F wr=7 rd=0 ovf=7 int1=0x00 int2=0x00 i2c_err=0 lost=0 reinits=0
+# info streaming started
+time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
+# hb loops/s=527448 rows/s=25 avail=4 amp=102.3 beats=0 streaming=1
+# hb loops/s=528452 rows/s=25 avail=4 amp=154.8 beats=0 streaming=1
+# hb loops/s=528826 rows/s=25 avail=4 amp=162.6 beats=0 streaming=1
+# hb loops/s=528501 rows/s=25 avail=4 amp=132.8 beats=0 streaming=1
+# hb loops/s=528508 rows/s=25 avail=4 amp=111.6 beats=1 streaming=1
+386,126757,0.0,0,5.497,3.357,7.659,0.080,0.145,-0.046,10.007
+426,126772,0.0,0,5.547,3.361,7.693,0.070,0.132,-0.044,10.062
+5146,126948,0.0,37,5.516,3.378,7.649,0.072,0.149,-0.043,10.018
+5186,126930,0.0,0,5.531,3.383,7.750,0.070,0.153,-0.046,10.104
+5226,126941,71.4,0,5.583,3.400,7.702,0.072,0.148,-0.046,10.102
+5266,126943,71.4,0,5.574,3.393,7.760,0.070,0.159,-0.047,10.138
+5306,126933,71.4,0,5.514,3.390,7.807,0.070,0.151,-0.046,10.142
+5346,126919,71.4,0,5.543,3.385,7.728,0.071,0.141,-0.039,10.095
+5386,126922,71.4,0,5.440,3.347,7.731,0.077,0.141,-0.040,10.028
+5426,126926,71.4,0,5.492,3.347,7.685,0.077,0.122,-0.036,10.022

@@ -6,11 +6,11 @@ and streams one combined CSV record per sample over USB serial in the
 format the existing Python ingestion pipeline expects
 (`docs/DATA_CONTRACT.md`, `app/sensors/contract.py`).
 
-> **Not verified on physical hardware yet.** This firmware is written to
-> the documented contract and its output format is covered by host-side
-> tests, but it has **not** been flashed and exercised against all three
-> sensors in this repository. Treat heart rate, GSR, and motion units as
-> uncalibrated until you have tested them (see *Verification status*).
+> **Bench-verified on one ESP32-S3 (2026-10-26).** The firmware was built
+> with arduino-cli 1.5.1 / esp32 core 3.3.12, flashed to COM6 (hash
+> verified), and a live 180 s capture was consumed by `SerialCapture` with
+> all three sensors initialised. Heart rate, GSR, and motion units are
+> still **uncalibrated**; see *Verification status* for what remains open.
 
 ---
 
@@ -191,18 +191,33 @@ Or use the dashboard (**Reading source → Real hardware**) which drives
   and malformed/short rows rejected.
 - `SerialCapture` consumes the same stream (test uses a fake serial port).
 
-**Still requires physical hardware testing (not done here):**
+**Verified on one physical ESP32-S3 (2026-10-26, bench):**
 
-- Flashing the ESP32-S3 and confirming all three sensors initialise.
-- Confirming genuine MAX30102 IR samples, GSR ADC behaviour, and motion
-  readings on the actual board and wiring.
-- Validating `bpm` against a reference pulse count (it is a heuristic and
-  may be inaccurate).
-- Confirming motion chip identity and scale factors; confirming the GSR
-  module's output voltage range.
-- End-to-end capture through `SerialCapture`/the dashboard with real
-  hardware.
+- Flashed with arduino-cli 1.5.1 (`esp32:esp32:esp32s3:CDCOnBoot=cdc`,
+  esp32 core 3.3.12); upload hash verified. Boot identity:
+  `esp32-s3-mindmitra-0.1.0` / `esp32-11field-v1`, `WHO_AM_I = 0x70`.
+- All three sensors initialised: MAX30102 `ok`, MPU6050 `ok`, GSR readable
+  (plain ADC). Genuine MAX30102 IR and motion values were observed.
+- `SerialCapture` consumed 125 readings in 5 s with 4 diagnostics skipped
+  and no transport error.
+- A 180 s ingestion run produced 4502 accepted rows, 0
+  rejected/wrong-field/malformed rows, and one 576 ms device-time gap
+  (~14 samples). Every row had 11 fields and parsed OK; the device header
+  matched `HEADER_ROW` byte-for-byte.
+- Real excerpt checked in as
+  `tests/fixtures/esp32_s3_mindmitra_real_20261026.csv` (with a manifest)
+  and enforced by `tests/test_firmware_output.py`.
 
-Do **not** describe physical sensor integration as complete until the
-flashed device has been tested with all available sensors and its output
-has been consumed by `SerialCapture`.
+**Still open (needs physical/reference work):**
+
+- Validating `bpm` against a reference/manual pulse count (it is a
+  heuristic; 33.3% of the bench capture reported no beat, and the nonzero
+  estimates have not been compared with ground truth).
+- GSR electrical range and baseline stability (raw ADC 0–1763 observed,
+  but 29.1% rail-low and the baseline drifted upward across the capture).
+- Confirming the exact motion chip model and full-scale factors; motion
+  units remain provisional.
+- Repeating this on more boards/wiring and in the dashboard UI.
+
+Do **not** describe the sensor measurements as calibrated or validated
+until the open items above are closed.

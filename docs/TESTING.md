@@ -30,6 +30,19 @@
 - Missing/disconnected sensor and ESP32 reset handling.
 - Record board/module identifiers and firmware version.
 
+**First bench run (2026-10-26, one ESP32-S3 on COM6):** flashed firmware
+`esp32-s3-mindmitra-0.1.0` / contract `esp32-11field-v1`; all three sensors
+initialised; `SerialCapture` consumed 125 readings in 5 s with no transport
+error. A 180 s capture yielded 4502 accepted rows, 0
+rejected/wrong-field/malformed rows, one 576 ms device-time gap, and a
+byte-for-byte header match. Quality: 47.2% passing; `bpm_unavailable`
+1501 rows, `gsr_adc_rail_low` 1309 rows; 84/91 motion windows passed.
+**Open:** manual pulse comparison, GSR contact/baseline stability, exact
+motion chip/scales, and repetition on other boards. Recording + manifest:
+`data/raw/session-20261026T085429-8b0679ad.csv` /
+`.manifest.json`; checked-in excerpt:
+`tests/fixtures/esp32_s3_mindmitra_real_20261026.csv`.
+
 ## Evaluation metrics
 
 - Valid-row percentage and dropped-row count.

@@ -1,10 +1,12 @@
 # Next Steps
 
-**Snapshot: 2026-10-24** — after Model 2 (activity helpfulness predictor) was implemented, trained, and wired into the recommendation loop on synthetic data.
+**Snapshot: 2026-10-26** — after Model 2 (activity helpfulness predictor) was implemented on synthetic data **and** the first physical-hardware capture (Step 1) was completed on one ESP32-S3.
 
 ## Where the project stands
 
 The full closed loop now exists in software and is tested end-to-end **against simulated data and simulated sessions**:
+
+- **Hardware path (Step 1, 2026-10-26):** the reference firmware was flashed and a 180 s real capture (4502 accepted rows) was consumed by `SerialCapture`; the 11-field contract matched byte-for-byte and the quality status was documented. Sensor calibration (PPG vs reference, GSR stability, exact motion scales) remains open.
 
 - **Model 1** classifies sensor windows into sensor-pattern categories (`NORMAL` / `MEDIUM` / `NOT_NORMAL`) — trained on synthetic sensor data.
 - **Model 2** predicts expected helpfulness of an activity for *this* student in *this* moment (state + need + activity + the student's own shrunk history) and re-ranks need-fitting recommendations — trained on a *simulated* interaction dataset with a documented hidden ground truth.
@@ -29,15 +31,20 @@ Nothing was committed yet. Before new work starts, land the current state so it 
 
 Nothing downstream is trustworthy until real readings flow through the real pipeline. This is the oldest open work in [ROADMAP.md](ROADMAP.md) (Phases 1–3) and it blocks everything after it.
 
-- [ ] Flash `firmware/esp32_s3_mindmitra/` and confirm all three sensors on the physical board.
-- [ ] Verify `SerialCapture` end-to-end against the physical ESP32-S3 (the parser is unit-tested with fixtures only).
-- [ ] Close the open Phase 1 validations: motion-chip identity (`WHO_AM_I` is `0x70`, not the expected MPU6050 value — scale factors are provisional until confirmed), PPG heart-rate estimate vs a reference/manual count, GSR electrical range and baseline stability.
-- [ ] Run a repeatable 2–5 minute collection; record dropped-row count and re-check the 11-field contract against the device, not the fixture.
-- [ ] Save at least one real recording into `data/raw/` with its manifest (device, firmware version, contract version) so it becomes a permanent fixture.
+- [x] Flash `firmware/esp32_s3_mindmitra/` and confirm all three sensors on the physical board. *(2026-10-26: built with arduino-cli 1.5.1 / esp32 core 3.3.12 and flashed to COM6; hash verified; boot identity matches `esp32-s3-mindmitra-0.1.0` / `esp32-11field-v1`. MAX30102, MPU6050 and GSR all initialised.)*
+- [x] Verify `SerialCapture` end-to-end against the physical ESP32-S3 (the parser is unit-tested with fixtures only). *(5 s window: 125 accepted readings, 4 diagnostics skipped, 0 wrong/malformed, no transport error.)*
+- [~] Close the open Phase 1 validations: motion-chip identity (`WHO_AM_I` is `0x70`, not the expected MPU6050 value — scale factors are provisional until confirmed), PPG heart-rate estimate vs a reference/manual count, GSR electrical range and baseline stability.
+  - [x] `WHO_AM_I = 0x70` confirmed live (MPU6500/MPU9250-family; exact chip and scales still open).
+  - [ ] PPG heart-rate estimate vs a reference/manual pulse count — **still open** (bpm is present but heuristic, zero 33.3% of the capture, max 138.6).
+  - [~] GSR range/baseline measured: raw ADC 0–1763, but 29.1% of rows rail-low and the quartile means drifted 325 → 694. **Not stable yet.**
+- [x] Run a repeatable 2–5 minute collection; record dropped-row count and re-check the 11-field contract against the device, not the fixture. *(180 s: 4502 accepted rows, 0 rejected / wrong-field / malformed, 180 diagnostic lines skipped, one 576 ms device-time gap ≈ 14 samples. Header matched `HEADER_ROW` byte-for-byte; all 4502 rows had 11 fields and parsed OK.)*
+- [x] Save at least one real recording into `data/raw/` with its manifest (device, firmware version, contract version) so it becomes a permanent fixture. *(Session `session-20261026T085429-8b0679ad` + `.manifest.json`; checked-in excerpt `tests/fixtures/esp32_s3_mindmitra_real_20261026.csv` and a contract test.)*
 
-**Exit criteria:** a real capture passes the existing quality pipeline (`app/processing/quality.py`) with a documented quality status, and `tests/test_firmware_output.py`'s fixture is confirmed to match real output byte-for-byte.
+**Result (one board, one bench capture):** the quality pipeline completed with a documented status: **47.2% of readings passed**; the only reading-level failures were `bpm_unavailable` (1501 rows, 33.3%) and `gsr_adc_rail_low` (1309 rows, 29.1%); 84 of 91 motion windows passed (5 `gyro_bias_suspected`, 1 `movement_high`, 1 `insufficient_motion_samples`).
 
-**Pitfall to expect:** synthetic rows are clean by construction. Real rows will show railed values, contact loss, motion artifacts, and dropouts the simulator never produces. That is the point of doing this step first.
+**Exit criteria:** met for hardware/pipeline verification — the real capture ran through `app/processing/quality.py` with its status recorded, and the checked-in real fixture's header matches the device byte-for-byte. Two sensor-calibration validations remain open: PPG vs a manual/reference count, and GSR contact/baseline stability.
+
+**Pitfall confirmed:** real rows showed exactly what the simulator never produces — GSR rail-low periods, intermittent bpm dropouts/spikes, and a device-time gap. The quality layer flagged them rather than hiding them.
 
 ## Step 2 — Model 1 reality check on real windows (measure, don't retrain yet)
 

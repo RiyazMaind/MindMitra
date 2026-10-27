@@ -42,9 +42,10 @@ logs/
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/
 
-# Distribution / packaging
+# Build artifacts
 .Python
 build/
+.pio/
 develop-eggs/
 dist/
 downloads/

@@ -196,6 +196,10 @@ physical ESP32-S3 end-to-end.
 
 Reference firmware that streams this contract is in `firmware/esp32_s3_mindmitra/` (Arduino IDE / PlatformIO). Build, flash, wiring, GPIO/ADC constraints, and the serial protocol are documented in `firmware/esp32_s3_mindmitra/README.md`. It defines an **ADC1-only** requirement for the GSR pin and a `#`-prefixed diagnostics channel that the parser skips.
 
+**Bench verification (2026-10-26, one ESP32-S3):** the reference firmware was built with arduino-cli 1.5.1 (esp32 core 3.3.12), flashed to COM6 with a hash-verified upload, and consumed end-to-end by `SerialCapture`. A 180 s capture produced 4502 accepted rows with 0 rejected/wrong-field/malformed rows, one 576 ms device-time gap (~14 samples), and a header byte-for-byte identical to the contract. All three sensors initialised; motion reports `WHO_AM_I = 0x70`. Quality status: 47.2% of readings passed, with failures limited to `bpm_unavailable` (33.3% of rows) and `gsr_adc_rail_low` (29.1%). The raw capture and manifest are in `data/raw/`, and a real excerpt is checked in at `tests/fixtures/esp32_s3_mindmitra_real_20261026.csv`.
+
+Still open from this bench run: the `bpm` heuristic has **not** been checked against a manual/reference pulse count, GSR baseline/contact was not stable (rail-low periods plus upward drift), and the exact motion chip/scales remain provisional. Only one board and one capture have been tested.
+
 Transport is USB serial during development; BLE is a later phase behind the existing `ReadingSource` interface.
 
 ## Installation and testing
@@ -227,14 +231,15 @@ There is no lint/type-check configuration in the repository; `pytest` is the ver
 - [x] SQLite schema, additive migrations, session logging
 - [x] Local dashboard (Streamlit): live raw readout of the real ESP32-S3 serial stream
 - [x] Pluggable capture (simulator available; real ESP32 serial is the dashboard default)
-- [x] Reference ESP32-S3 firmware emitting the 11-field contract (output format tested; device not yet verified)
+- [x] Reference ESP32-S3 firmware emitting the 11-field contract (verified on one physical board, 2026-10-26)
 - [x] Closed-loop orchestration service (`app/dashboard/service.py`) with the recommendation, response, and personalization modules
-- [ ] Verify real ESP32-S3 serial capture end-to-end (flash firmware, confirm all sensors, consume via `SerialCapture`)
+- [x] Verify real ESP32-S3 serial capture end-to-end (flashed firmware, all sensors initialised, `SerialCapture` consumed a live 180 s capture)
+- [ ] Sensor calibration: PPG vs reference pulse count; stable GSR contact/baseline; exact motion chip and scales
 - [ ] Per-student baseline collection and versioning
 - [ ] Phase C contextual-bandit / ML evaluation (after sufficient real data)
 - [ ] BLE transport and wearable iteration
 
-Physical hardware integration, personalized learning at scale, and real-world effectiveness have **not** been validated in this repository. The dashboard's session orchestration and both capture sources are unit-tested, and the firmware's output format is covered by `tests/test_firmware_output.py`; however the Streamlit UI has not been run in this repository (Streamlit was not installable in the development environment), the firmware has not been flashed or tested against physical sensors here, and `SerialCapture` has not been exercised against real hardware.
+Physical hardware integration is **partially** validated: the reference firmware was flashed and a real ESP32-S3 capture was consumed end-to-end (see *Bench verification* above), with the sensor-calibration caveats listed there. Personalized learning at scale and real-world effectiveness have **not** been validated. The dashboard's session orchestration and both capture sources are unit-tested, and the firmware's real output is now covered by `tests/test_firmware_output.py`; however the Streamlit UI has not been run in this repository (Streamlit was not installable in the development environment), and only one board/capture has been exercised.
 
 ## Documentation
 
