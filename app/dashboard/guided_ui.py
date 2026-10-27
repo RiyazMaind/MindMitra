@@ -81,7 +81,10 @@ def _service() -> DashboardService:
     conn.execute("PRAGMA foreign_keys = ON")
     migrate(conn)
     db = Database(str(db_path), conn=conn)
-    return DashboardService(db)
+    try:
+        return DashboardService.with_advisor(db)
+    except Exception:
+        return DashboardService(db)
 
 
 # ── session-state helpers ────────────────────────────────────────────

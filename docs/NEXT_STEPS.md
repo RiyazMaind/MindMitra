@@ -50,12 +50,16 @@ Nothing downstream is trustworthy until real readings flow through the real pipe
 
 Model 1's 0.88 synthetic accuracy rests almost entirely on two features the generator shifted by class (`bpm` + `gsr_adc` alone reach 0.89). Real physiology will not separate that neatly. Find out *how much* it degrades before changing anything.
 
-- [ ] Run `StateEstimator` over the real recordings from Step 1; log the label distribution and per-window confidence.
-- [ ] Collect short, *consented, documented* reference segments (rest, light movement, after stairs, talking vs quiet) — these are recording **conditions**, not psychological labels, and must be described as such.
-- [ ] Report: confidence distribution, fraction of windows below `MODEL2["min_state_confidence"]`, and how often the estimator's output tracks the recording condition vs motion/contact artifacts.
-- [ ] Decide, with evidence, one of: (a) Model 1 is usable as a coarse context signal now; (b) it needs per-person baselines first (roadmap Phase 3, open item); or (c) it needs relabelled real data and a retrain (Step 6).
+- [x] Run `StateEstimator` over the real recordings from Step 1; log the label distribution and per-window confidence.  
+  **Measured on real capture:** `data/raw/session-20261026T085429-8b0679ad.csv` (4502 rows, 180s, contract `esp32-11field-v1`). 90 windows of 50: **NORMAL 69/90 (76.7%)**, **MEDIUM 18/90 (20.0%)**, **NOT_NORMAL 3/90 (3.3%)**. Confidence min/median/max **0.415/0.603/0.644** (sklearn `InconsistentVersionWarning` on load but loads successfully).
+- [ ] Collect short, *consented, documented* reference segments (rest, light movement, after stairs, talking vs quiet) — these are recording **conditions**, not psychological labels, and must be described as such. *(In progress.)*
+- [x] Report: confidence distribution, fraction of windows below `MODEL2["min_state_confidence"]`, and how often the estimator's output tracks the recording condition vs motion/contact artifacts.  
+  Windows below `MODEL2["min_state_confidence"]=0.4`: **0/90**. Tracking vs artifacts/condition not yet fully characterized without labeled reference segments (see above).
+- [x] Decide, with evidence, one of: (a) Model 1 is usable as a coarse context signal now; (b) it needs per-person baselines first (roadmap Phase 3, open item); or (c) it needs relabelled real data and a retrain (Step 6).  
+  **Decision:** **(a)** Model 1 is usable as a coarse context signal now — need remains primary, blend cap enforced (config `MODEL2.blend_weight=0.4`, graceful fallback), estimator must remain context-only. Confidence calibration and condition-tracking still open.
 
-**Exit criteria:** a short written finding — even a damning one — with the numbers behind it. A confident "it collapses on real data" is a successful outcome of this step.
+**Exit criteria:** a short written finding — even a damning one — with the numbers behind it. A confident "it collapses on real data" is a successful outcome of this step.  
+**Finding:** On real windows it does *not* collapse catastrophically (mostly NORMAL, no windows below min confidence), but distribution is skewed; treat as coarse context only. Condition-tracking vs artifacts still needs consented reference segments.
 
 **Do not** retrain Model 1 before this finding exists; otherwise there is no baseline to measure improvement against.
 

@@ -1,0 +1,1 @@
+with open(r'app/dashboard/guided_ui.py') as f:\n    l=f.readlines()\nfor i in range(65,105):\n    if i < len(l):\n        print(i+1, l[i].rstrip())\n
