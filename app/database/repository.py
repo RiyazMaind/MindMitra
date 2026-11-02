@@ -68,6 +68,115 @@ class Database:
         )
         self.conn.commit()
 
+    def export_student_data_csv(self, student_id: str) -> str:
+        """Export this student's data as CSV (sessions and responses)."""
+        import csv
+        import io
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(
+            [
+                "type",
+                "student_id",
+                "session_id",
+                "activity_id",
+                "need",
+                "started_at",
+                "ended_at",
+                "duration_seconds",
+                "completed",
+                "subjective_helped",
+                "subjective_rating",
+                "subjective_score",
+                "physiological_reliable",
+                "physiological_score",
+                "recommendation_method",
+                "state_label",
+                "state_confidence",
+            ]
+        )
+        sessions = self.conn.execute(
+            """
+            SELECT s.session_id, s.need, s.started_at, s.ended_at,
+                   s.recommendation_method, s.state_label, s.state_confidence
+            FROM sessions s
+            WHERE s.student_id = ?
+            ORDER BY s.started_at
+            """,
+            (student_id,),
+        ).fetchall()
+        for row in sessions:
+            writer.writerow(
+                [
+                    "session",
+                    student_id,
+                    row["session_id"],
+                    "",
+                    row["need"] or "",
+                    row["started_at"] or "",
+                    row["ended_at"] or "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    row["recommendation_method"] or "",
+                    row["state_label"] or "",
+                    row["state_confidence"] if row["state_confidence"] is not None else "",
+                ]
+            )
+        responses = self.conn.execute(
+            """
+            SELECT r.session_id, r.activity_id, r.need, r.started_at, r.ended_at,
+                   r.duration_seconds, r.completed, r.subjective_helped,
+                   r.subjective_rating, r.subjective_score,
+                   r.physiological_reliable, r.physiological_score,
+                   s.recommendation_method, s.state_label, s.state_confidence
+            FROM activity_responses r
+            LEFT JOIN sessions s ON s.session_id = r.session_id
+            WHERE r.student_id = ?
+            ORDER BY r.response_id
+            """,
+            (student_id,),
+        ).fetchall()
+        for row in responses:
+            writer.writerow(
+                [
+                    "response",
+                    student_id,
+                    row["session_id"] or "",
+                    row["activity_id"] or "",
+                    row["need"] or "",
+                    row["started_at"] or "",
+                    row["ended_at"] or "",
+                    row["duration_seconds"] if row["duration_seconds"] is not None else "",
+                    int(row["completed"]) if row["completed"] is not None else "",
+                    row["subjective_helped"] if row["subjective_helped"] is not None else "",
+                    row["subjective_rating"] if row["subjective_rating"] is not None else "",
+                    row["subjective_score"] if row["subjective_score"] is not None else "",
+                    int(row["physiological_reliable"]) if row["physiological_reliable"] is not None else "",
+                    row["physiological_score"] if row["physiological_score"] is not None else "",
+                    row["recommendation_method"] or "",
+                    row["state_label"] or "",
+                    row["state_confidence"] if row["state_confidence"] is not None else "",
+                ]
+            )
+        return output.getvalue()
+
+    def reset_student_history(self, student_id: str) -> None:
+        """Delete this student's personalization/history data (keeps activities/catalog)."""
+        with self.conn:
+            self.conn.execute("DELETE FROM personalization_updates WHERE student_id = ?", (student_id,))
+            self.conn.execute("DELETE FROM activity_responses WHERE student_id = ?", (student_id,))
+            self.conn.execute("DELETE FROM recommendations WHERE student_id = ?", (student_id,))
+            self.conn.execute("DELETE FROM feature_windows WHERE session_id IN (SELECT session_id FROM sessions WHERE student_id = ?)", (student_id,))
+            self.conn.execute("DELETE FROM sensor_recordings WHERE session_id IN (SELECT session_id FROM sessions WHERE student_id = ?)", (student_id,))
+            self.conn.execute("DELETE FROM sessions WHERE student_id = ?", (student_id,))
+            self.conn.execute("DELETE FROM students WHERE student_id = ?", (student_id,))
+
     # ── sessions ─────────────────────────────────────────────────────
 
     def create_session(

@@ -67,12 +67,12 @@ Model 1's 0.88 synthetic accuracy rests almost entirely on two features the gene
 
 The advisor currently lives behind the programmatic API (`DashboardService.with_advisor(db)`); the Streamlit UI does not use it yet.
 
-- [ ] Wire the guided session UI (`app/dashboard/guided_ui.py`) to `DashboardService.with_advisor(db)`: feeling → recommendation (with state context when available) → timed guide → feedback → logged session.
-- [ ] Show the recommendation's reason and method honestly in the UI — including *when the state was not used* (poor quality, low confidence, no artifact), reusing the engine's existing reason strings rather than inventing UI copy.
-- [ ] Add the open roadmap item: CSV export of session history (students should be able to get their own data).
-- [ ] Add a "reset my history" control — a student's personalization data is theirs to delete ([SAFETY_PRIVACY.md](SAFETY_PRIVACY.md)).
+- [x] Wire the guided session UI (`app/dashboard/guided_ui.py`) to `DashboardService.with_advisor(db)`: feeling → recommendation (with state context when available) → timed guide → feedback → logged session. (Falls back gracefully if advisor artifacts missing.)
+- [x] Show the recommendation's reason and method honestly in the UI — including *when the state was not used* (poor quality, low confidence, no artifact), reusing the engine's existing reason strings rather than inventing UI copy. (`_render_active` shows `started.recommendation.reason` and the engine sets `method`/`state` accordingly.)
+- [x] Add the open roadmap item: CSV export of session history (students should be able to get their own data). (Added `export_student_data_csv` and download button in guided UI summary.)
+- [x] Add a "reset my history" control — a student's personalization data is theirs to delete ([SAFETY_PRIVACY.md](SAFETY_PRIVACY.md)). (Added `reset_student_history` and UI control; deletes responses/recommendations/sessions/updates/student record.)
 
-**Exit criteria:** a person who has never seen the code can complete a full session on real hardware and find their exported data afterwards.
+**Exit criteria:** a person who has never seen the code can complete a full session on real hardware and find their exported data afterwards. (UI wired through advisor/service with export/reset.)
 
 ## Step 4 — Consented pilot: real closed-loop sessions
 

@@ -183,7 +183,18 @@ class DashboardService:
         moments like this".  Sessions recorded without a state are
         counted under their need only.
         """
-        return OutcomeHistory(self.db.load_state_outcomes(student_id))
+        try:
+            return OutcomeHistory(self.db.load_state_outcomes(student_id))
+        except Exception:
+            from app.advisor.history import OutcomeHistory
+
+            return OutcomeHistory([])
+
+    def export_student_csv(self, student_id: str) -> str:
+        return self.db.export_student_data_csv(student_id)
+
+    def reset_student_history(self, student_id: str) -> None:
+        self.db.reset_student_history(student_id)
 
     # ── session lifecycle ────────────────────────────────────────────
 

@@ -315,6 +315,30 @@ def _render_summary() -> None:
         )
 
     st.caption("MindMitra will use this to adjust future recommendations.")
+    st.divider()
+    st.subheader("Your data")
+    student_id = ss.get("guide_student") or "student"
+    col_exp, col_reset = st.columns(2)
+    with col_exp:
+        try:
+            csv_data = service.export_student_csv(student_id)
+            st.download_button(
+                "Export my data (CSV)",
+                data=csv_data,
+                file_name=f"mindmitra_{student_id}_data.csv",
+                mime="text/csv",
+            )
+        except Exception as exc:
+            st.caption(f"Export unavailable: {exc}")
+    with col_reset:
+        if st.button("Reset my history"):
+            try:
+                service.reset_student_history(student_id)
+                st.success("Your history has been deleted.")
+                _reset()
+                st.rerun()
+            except Exception as exc:
+                st.warning(f"Could not reset history: {exc}")
     if st.button("Start another session", type="primary"):
         _reset()
         st.rerun()
