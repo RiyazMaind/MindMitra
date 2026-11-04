@@ -16,11 +16,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from app.advisor.history import StateOutcome
 from app.database.schema import initialize
 from app.personalization import ActivityOutcome, PersonalizationProfile
+from app.pilot.consent import CONSENT_STATUSES, CONSENT_WITHDRAWN
+from app.pilot.files import unlink_pilot_files
 from app.response import ResponseAnalysis
 
 
@@ -51,6 +54,35 @@ class Database:
         self.close()
 
     # ── students ─────────────────────────────────────────────────────
+
+    def set_consent(self, student_id: str, status: str) -> None:
+        """Record ``granted`` or ``withdrawn`` for a pseudonymous student.
+
+        ``withdrawn`` here is only the status. Deleting that student's
+        sessions is :meth:`withdraw_student`.
+        """
+        if status not in CONSENT_STATUSES:
+            raise ValueError(f"Unknown consent status: {status!r}")
+        self.upsert_student(student_id, consent_status=status)
+
+    def consent_status(self, student_id: str) -> Optional[str]:
+        row = self.conn.execute(
+            "SELECT consent_status FROM students WHERE student_id = ?",
+            (student_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return row["consent_status"]
+
+    def withdraw_student(self, student_id: str, *, raw_root: Optional[str] = None) -> None:
+        """Delete this student's sessions and raw files; keep a withdrawn row.
+
+        The row keeps the pseudonymous id and ``consent_status =
+        withdrawn`` so the consent trail still shows that they left.
+        Their sessions, responses, and raw files are removed.
+        """
+        self._forget_student(student_id, raw_root=raw_root, keep_student=True)
+        self.set_consent(student_id, CONSENT_WITHDRAWN)
 
     def upsert_student(
         self, student_id: str, *, consent_status: Optional[str] = None
@@ -166,16 +198,80 @@ class Database:
             )
         return output.getvalue()
 
-    def reset_student_history(self, student_id: str) -> None:
-        """Delete this student's personalization/history data (keeps activities/catalog)."""
+    def reset_student_history(self, student_id: str, *, raw_root: Optional[str] = None) -> None:
+        """Delete this student's data, including the student row and raw files."""
+        self._forget_student(student_id, raw_root=raw_root, keep_student=False)
+
+    def _forget_student(
+        self,
+        student_id: str,
+        *,
+        raw_root: Optional[str],
+        keep_student: bool,
+    ) -> None:
+        from app.config import RAW_DATA_DIR
+
+        session_ids = [
+            row["session_id"]
+            for row in self.conn.execute(
+                "SELECT session_id FROM sessions WHERE student_id = ?",
+                (student_id,),
+            ).fetchall()
+        ]
+        stored_paths = [
+            row["path"]
+            for row in self.conn.execute(
+                """
+                SELECT path FROM sensor_recordings
+                WHERE session_id IN (
+                    SELECT session_id FROM sessions WHERE student_id = ?
+                )
+                """,
+                (student_id,),
+            ).fetchall()
+        ]
+        root = Path(RAW_DATA_DIR if raw_root is None else raw_root)
+        unlink_pilot_files(session_ids, stored_paths, raw_root=root)
         with self.conn:
-            self.conn.execute("DELETE FROM personalization_updates WHERE student_id = ?", (student_id,))
-            self.conn.execute("DELETE FROM activity_responses WHERE student_id = ?", (student_id,))
-            self.conn.execute("DELETE FROM recommendations WHERE student_id = ?", (student_id,))
-            self.conn.execute("DELETE FROM feature_windows WHERE session_id IN (SELECT session_id FROM sessions WHERE student_id = ?)", (student_id,))
-            self.conn.execute("DELETE FROM sensor_recordings WHERE session_id IN (SELECT session_id FROM sessions WHERE student_id = ?)", (student_id,))
-            self.conn.execute("DELETE FROM sessions WHERE student_id = ?", (student_id,))
-            self.conn.execute("DELETE FROM students WHERE student_id = ?", (student_id,))
+            self.conn.execute(
+                "DELETE FROM personalization_updates WHERE student_id = ?",
+                (student_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM activity_responses WHERE student_id = ?",
+                (student_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM recommendations WHERE student_id = ?",
+                (student_id,),
+            )
+            self.conn.execute(
+                """
+                DELETE FROM feature_windows
+                WHERE session_id IN (
+                    SELECT session_id FROM sessions WHERE student_id = ?
+                )
+                """,
+                (student_id,),
+            )
+            self.conn.execute(
+                """
+                DELETE FROM sensor_recordings
+                WHERE session_id IN (
+                    SELECT session_id FROM sessions WHERE student_id = ?
+                )
+                """,
+                (student_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM sessions WHERE student_id = ?",
+                (student_id,),
+            )
+            if not keep_student:
+                self.conn.execute(
+                    "DELETE FROM students WHERE student_id = ?",
+                    (student_id,),
+                )
 
     # ── sessions ─────────────────────────────────────────────────────
 

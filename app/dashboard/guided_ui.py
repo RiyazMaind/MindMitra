@@ -31,6 +31,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -47,11 +48,15 @@ from app.config import (
     FEELINGS,
     GUIDED,
     NEEDS,
+    RAW_DATA_DIR,
 )
+from app.pilot.consent import ConsentRequired, PilotSourceError
+from app.dashboard.guided_capture import WindowSourceChanged, require_same_source
 from app.dashboard.service import DashboardService, StartedSession
 from app.database import Database
 from app.database.schema import migrate
 from app.response import SubjectiveFeedback
+from app.sensors.capture import CaptureError
 
 _FEELING_KEYS = list(FEELINGS.keys())
 _HELPED_OPTIONS = {
@@ -98,6 +103,7 @@ _DEFAULTS = {
     "guide_completed": True,
     "guide_result": None,
     "guide_student": "student",
+    "guide_device": False,
 }
 
 
@@ -113,32 +119,76 @@ def _reset() -> None:
 
 # ── public entry point ───────────────────────────────────────────────
 
-def render_guided_session() -> None:
-    """Render the whole guided-session flow for the current stage."""
+def render_guided_session(open_window=None, *, uses_device: bool = False) -> None:
+    """Render the whole guided-session flow for the current stage.
+
+    ``open_window`` is a zero-argument context manager. For a serial
+    sidebar choice it pauses the live reader and yields a device
+    capture; for the simulator it yields None. ``uses_device`` only
+    chooses the on-screen wording for the current sidebar choice.
+    """
     _init_state()
     service = _service()
     stage = st.session_state["guide_stage"]
 
     if stage == "select":
-        _render_select(service)
+        _render_select(service, open_window, uses_device=uses_device)
     elif stage == "active":
-        _render_active(service)
+        _render_active(service, open_window)
     elif stage == "feedback":
-        _render_feedback(service)
+        _render_feedback(service, open_window)
     else:
         _render_summary()
 
 
+def _window(open_window):
+    """Open the sidebar's capture source, or no source when unset."""
+    if open_window is None:
+        return nullcontext(None)
+    return open_window()
+
+
 # ── stage: choose how you feel and start ─────────────────────────────
 
-def _render_select(service: DashboardService) -> None:
+def _forget_id(service: DashboardService, student: str, *, erase: bool) -> None:
+    student_id = student.strip()
+    if not student_id or student_id == "student":
+        st.warning("Enter the pseudonymous id first. The shared placeholder is refused.")
+        return
+    try:
+        if erase:
+            service.reset_student_history(student_id, raw_root=_raw_dir())
+            st.success("That id and its sessions were deleted.")
+        else:
+            service.db.withdraw_student(student_id, raw_root=_raw_dir())
+            st.success(
+                "Sessions for that id were deleted. Consent is recorded as withdrawn."
+            )
+    except Exception as exc:
+        st.warning(f"Could not update that id: {exc}")
+
+
+def _raw_dir() -> str:
+    root = Path(RAW_DATA_DIR)
+    if not root.is_absolute():
+        root = _ROOT / root
+    return str(root)
+
+
+def _render_select(service: DashboardService, open_window, *, uses_device: bool) -> None:
     ss = st.session_state
 
+    st.caption(
+        "If you are in serious distress, stop here and contact a person who "
+        "can help: your institution's counselling or health service, or a "
+        "local emergency line. MindMitra cannot handle a crisis. Leave crisis "
+        "details out of the notes box."
+    )
     st.markdown("#### How are you feeling right now?")
     st.caption(
-        "Pick what fits best. This is self-reported - MindMitra never infers "
-        "how you feel from the sensors. It is a wellbeing prototype, not a "
-        "medical device."
+        "Pick what fits best. This is self-reported. MindMitra uses your "
+        "answer as the need. It is a wellbeing prototype, and it is a support "
+        "tool rather than a medical device."
     )
 
     feeling = st.radio(
@@ -154,6 +204,37 @@ def _render_select(service: DashboardService) -> None:
     col_time, col_id = st.columns([3, 2])
     minutes = col_time.slider("Time available (minutes)", 1, 15, 3)
     student = col_id.text_input("Anonymous student id", value=ss["guide_student"])
+    agreed = st.checkbox(
+        "I agree to take part in the consented pilot",
+        help=(
+            "Records consent as granted for this pseudonymous id. "
+            "A pilot session reads the wrist device."
+        ),
+    )
+    if agreed and uses_device:
+        st.caption(
+            "Consent applies to the id above. This session reads the wrist "
+            "device. The live view pauses while each sensor window is "
+            "captured, then resumes. A session stores the need you pick, the "
+            "activity, whether you finish, your own feedback, and the sensor "
+            "window, kept separate from that feedback."
+        )
+    elif agreed:
+        st.caption(
+            "Consent applies to the id above. The sidebar source is the "
+            "simulator, so a consented start is refused and nothing is "
+            "logged. Choose Serial (ESP32) to read the wrist device."
+        )
+    with st.expander("Leave the pilot"):
+        st.caption(
+            "Withdraw deletes that id's sessions and raw files and keeps the "
+            "id with consent recorded as withdrawn. Erase also removes the id."
+        )
+        leave_col, erase_col = st.columns(2)
+        if leave_col.button("Withdraw this id"):
+            _forget_id(service, student, erase=False)
+        if erase_col.button("Erase this id"):
+            _forget_id(service, student, erase=True)
 
     candidates = service.activities_for(need, available_time_seconds=minutes * 60)
     choice_labels = {"auto": "Let MindMitra choose for me"}
@@ -167,20 +248,59 @@ def _render_select(service: DashboardService) -> None:
 
     if st.button("Start session", type="primary"):
         preferences = () if pick == "auto" else (pick,)
-        with st.spinner("Checking in and choosing an activity..."):
-            started = service.start_session(
-                student_id=student.strip() or "student",
-                need=need,
-                available_time_seconds=minutes * 60,
-                preferences=preferences,
-                pre_scenario="normal",
-                seed=42,
+        student_id = student.strip()
+        if agreed and (not student_id or student_id == "student"):
+            st.warning(
+                "Choose a pseudonymous id for the pilot. "
+                "The shared placeholder is refused."
             )
+            return
+        spinner = (
+            "Reading the wrist device..."
+            if uses_device
+            else "Checking in and choosing an activity..."
+        )
+        with st.spinner(spinner):
+            try:
+                with _window(open_window) as source:
+                    if agreed:
+                        service.db.set_consent(student_id, "granted")
+                        started = service.start_session(
+                            student_id=student_id,
+                            need=need,
+                            available_time_seconds=minutes * 60,
+                            preferences=preferences,
+                            pre_scenario="normal",
+                            seed=42,
+                            consent_required=True,
+                            source=source,
+                        )
+                    else:
+                        started = service.start_session(
+                            student_id=student_id or "student",
+                            need=need,
+                            available_time_seconds=minutes * 60,
+                            preferences=preferences,
+                            pre_scenario="normal",
+                            seed=42,
+                            source=source,
+                        )
+            except (ConsentRequired, PilotSourceError) as exc:
+                st.warning(str(exc))
+                if agreed:
+                    st.caption("Consent is recorded as granted. No session was logged.")
+                return
+            except CaptureError as exc:
+                st.warning(f"The wrist device did not produce a window: {exc}")
+                if agreed:
+                    st.caption("Consent is recorded as granted. No session was logged.")
+                return
         if started.activity is None:
             st.warning("No activity matched that time. Try allowing a little longer.")
             return
 
         ss["guide_student"] = student.strip() or "student"
+        ss["guide_device"] = source is not None
         ss["guide_started"] = started
         ss["guide_pattern"] = None
         ss["guide_plan"] = build_guided_plan(
@@ -196,7 +316,7 @@ def _render_select(service: DashboardService) -> None:
 
 # ── stage: follow the guided activity ────────────────────────────────
 
-def _render_active(service: DashboardService) -> None:
+def _render_active(service: DashboardService, open_window) -> None:
     ss = st.session_state
     started: StartedSession = ss["guide_started"]
     activity = started.activity
@@ -252,14 +372,20 @@ def _render_active(service: DashboardService) -> None:
         ss["guide_stage"] = "feedback"
         st.rerun()
     if cancel_col.button("Cancel session"):
-        _finish(service, completed=False, feedback=SubjectiveFeedback(), show=False)
+        _finish(
+            service,
+            open_window,
+            completed=False,
+            feedback=SubjectiveFeedback(),
+            show=False,
+        )
         _reset()
         st.rerun()
 
 
 # ── stage: brief feedback ────────────────────────────────────────────
 
-def _render_feedback(service: DashboardService) -> None:
+def _render_feedback(service: DashboardService, open_window) -> None:
     ss = st.session_state
     st.markdown("### How was that?")
     st.caption("Your own report is kept separate from the sensor readings.")
@@ -276,7 +402,13 @@ def _render_feedback(service: DashboardService) -> None:
             rating=rating / 10.0,
             notes=notes.strip(),
         )
-        _finish(service, completed=ss["guide_completed"], feedback=feedback, show=True)
+        _finish(
+            service,
+            open_window,
+            completed=ss["guide_completed"],
+            feedback=feedback,
+            show=True,
+        )
         st.session_state["guide_stage"] = "summary"
         st.rerun()
 
@@ -285,6 +417,7 @@ def _render_feedback(service: DashboardService) -> None:
 
 def _render_summary() -> None:
     ss = st.session_state
+    service = _service()
     result = ss.get("guide_result")
 
     st.success("Session logged. Thanks for checking in.")
@@ -333,12 +466,22 @@ def _render_summary() -> None:
     with col_reset:
         if st.button("Reset my history"):
             try:
-                service.reset_student_history(student_id)
+                service.reset_student_history(student_id, raw_root=_raw_dir())
                 st.success("Your history has been deleted.")
                 _reset()
                 st.rerun()
             except Exception as exc:
                 st.warning(f"Could not reset history: {exc}")
+        if st.button("Withdraw from the pilot"):
+            try:
+                service.db.withdraw_student(student_id, raw_root=_raw_dir())
+                st.success(
+                    "Your sessions were deleted. Consent is recorded as withdrawn."
+                )
+                _reset()
+                st.rerun()
+            except Exception as exc:
+                st.warning(f"Could not withdraw: {exc}")
     if st.button("Start another session", type="primary"):
         _reset()
         st.rerun()
@@ -348,6 +491,7 @@ def _render_summary() -> None:
 
 def _finish(
     service: DashboardService,
+    open_window,
     *,
     completed: bool,
     feedback: SubjectiveFeedback,
@@ -359,15 +503,27 @@ def _finish(
     if started is None:
         return
     elapsed = int(max(0.0, time.monotonic() - (ss["guide_started_at"] or time.monotonic())))
+    spinner = (
+        st.spinner("Reading the wrist device...")
+        if ss.get("guide_device")
+        else nullcontext()
+    )
     try:
-        completed_session = service.finish_session(
-            started,
-            post_scenario="relaxation",
-            feedback=feedback,
-            completed=completed,
-            duration_seconds=elapsed,
-            seed=42,
-        )
+        with spinner:
+            with _window(open_window) as source:
+                source = require_same_source(bool(ss.get("guide_device")), source)
+                completed_session = service.finish_session(
+                    started,
+                    source=source,
+                    post_scenario="relaxation",
+                    feedback=feedback,
+                    completed=completed,
+                    duration_seconds=elapsed,
+                    seed=42,
+                )
+    except WindowSourceChanged as exc:
+        st.warning(str(exc))
+        return
     except Exception as exc:  # never crash the UI on a logging problem
         if show:
             st.warning(f"Session could not be logged: {type(exc).__name__}: {exc}")

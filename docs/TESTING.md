@@ -59,6 +59,8 @@ motion chip/scales, and repetition on other boards. Recording + manifest:
 
 For each evaluation session, document consent/assent as appropriate, anonymous participant ID, sensor placement, selected need, activity, duration, and relevant context. Capture pre- and post-activity windows using the same quality rules. Keep subjective feedback and physiological response separate, and avoid claims of causal effectiveness from uncontrolled before/after changes.
 
+The consented pilot follows [PILOT_PROTOCOL.md](PILOT_PROTOCOL.md): consent status `granted` or `withdrawn`, device capture only, and weekly counts from `python -m app.pilot`. Those counts are coverage, not effectiveness.
+
 ## Definition of done for a phase
 
 A phase is complete only when code, tests, sample output, known limitations, and reproducible run instructions are recorded. A successful compile alone does not prove the sensor measurements are valid or that an activity helped.

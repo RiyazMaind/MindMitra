@@ -27,7 +27,7 @@ with Database("data/mindmitra.db") as db:
 ### `students`
 - `student_id` (PK) — anonymous/pseudonymous local identifier. Avoid names or unnecessary identifying detail.
 - `created_at`
-- `consent_status` — where relevant to the evaluation protocol.
+- `consent_status` — `granted` or `withdrawn` for the consented pilot ([PILOT_PROTOCOL.md](PILOT_PROTOCOL.md)). NULL means the id is not in the pilot. `withdrawn` is the row left after their sessions and raw files are deleted.
 
 ### `sessions`
 - `session_id` (PK), `student_id` (FK), `started_at`, `ended_at`

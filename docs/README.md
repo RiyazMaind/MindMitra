@@ -19,8 +19,9 @@ MindMitra is **not** a stress classifier or a medical device. The student explic
 11. [Data Model](DATA_MODEL.md) — SQLite schema, migrations, and session logging.
 12. [Testing and Evaluation](TESTING.md) — unit, integration, hardware, and controlled evaluation.
 13. [Safety, Privacy, and Ethics](SAFETY_PRIVACY.md) — limitations and data minimization.
-14. [Development Setup](DEVELOPMENT_SETUP.md) — Python workflow and hardware setup.
-15. [Architecture Decisions](DECISIONS.md) — decisions and assumptions to keep explicit.
+14. [Consented pilot protocol](PILOT_PROTOCOL.md) — who takes part, what a session stores, retention, and withdrawal. Collection has not started.
+15. [Development Setup](DEVELOPMENT_SETUP.md) — Python workflow and hardware setup.
+16. [Architecture Decisions](DECISIONS.md) — decisions and assumptions to keep explicit.
 
 ## Current prototype status
 

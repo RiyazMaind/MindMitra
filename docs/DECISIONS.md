@@ -122,6 +122,11 @@ the Python API; the SQLite database and existing data are untouched. This
 supersedes the UI default described in D-016 (the capture abstraction itself is
 unchanged).
 
+## D-020 — Consented pilot: local data, 12-month retention, two ways to leave
+**Status:** Accepted (2026-11-02). Protocol: [PILOT_PROTOCOL.md](PILOT_PROTOCOL.md).
+
+The first real closed-loop collection uses the existing schema. Consent is `granted` or `withdrawn` on `students.consent_status`; NULL is a demo or development id and is excluded from pilot coverage. A pilot session requires `granted` on a pseudonymous id and a device capture; the simulator is refused before a window is read. Withdrawal deletes that id's sessions and raw files inside the raw-data directory and keeps the row as `withdrawn`. Full erasure also deletes the row. Data stays on the prototype machine. After withdrawal it is deleted immediately; otherwise it is erased 12 months after that id's last session. The target cohort is about 10 students with about 30 sessions each. Effectiveness metrics are not part of this decision; they are written in Step 5 before any retraining.
+
 ## Open implementation choices
 
 - Final API/CLI boundaries for a session orchestration loop.

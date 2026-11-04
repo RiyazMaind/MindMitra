@@ -31,6 +31,12 @@ from typing import Any, List, Mapping, Optional, Sequence
 from app.activities import Activity, ActivityCatalog, default_catalog
 from app.advisor import HelpfulnessPredictor, OutcomeHistory, StateEstimator
 from app.database import Database
+from app.pilot.consent import (
+    CONSENT_GRANTED,
+    SHARED_STUDENT_ID,
+    ConsentRequired,
+    PilotSourceError,
+)
 from app.processing.features import (
     WindowFeatures,
     compute_gsr_baseline,
@@ -186,15 +192,17 @@ class DashboardService:
         try:
             return OutcomeHistory(self.db.load_state_outcomes(student_id))
         except Exception:
-            from app.advisor.history import OutcomeHistory
-
+            # Keep this name global. Importing OutcomeHistory inside the
+            # function would make the try-block name local and always fail.
             return OutcomeHistory([])
 
     def export_student_csv(self, student_id: str) -> str:
         return self.db.export_student_data_csv(student_id)
 
-    def reset_student_history(self, student_id: str) -> None:
-        self.db.reset_student_history(student_id)
+    def reset_student_history(
+        self, student_id: str, *, raw_root: Optional[str] = None
+    ) -> None:
+        self.db.reset_student_history(student_id, raw_root=raw_root)
 
     # ── session lifecycle ────────────────────────────────────────────
 
@@ -211,12 +219,28 @@ class DashboardService:
         window_seconds: float = DEFAULT_WINDOW_SECONDS,
         sampling_rate_hz: int = DEFAULT_SAMPLING_RATE_HZ,
         seed: Optional[int] = None,
+        consent_required: bool = False,
     ) -> StartedSession:
         """Capture a pre-activity window and make a recommendation.
 
         ``source`` selects where readings come from; when omitted a
         simulator capture is built from ``pre_scenario``/``seed``.
+
+        When ``consent_required`` is true, the student must already have
+        consent status ``granted`` on a pseudonymous id, and ``source``
+        must be a device capture. The simulator is refused before any
+        window is read, and nothing is logged.
         """
+        if consent_required:
+            student_id = student_id.strip()
+            if (
+                not student_id
+                or student_id == SHARED_STUDENT_ID
+                or self.db.consent_status(student_id) != CONSENT_GRANTED
+            ):
+                raise ConsentRequired(student_id)
+            if source is None or isinstance(source, SimulatorCapture):
+                raise PilotSourceError(student_id)
         self.db.seed_activities(self.catalog)
         session_id = new_session_id("session")
         ctx = dict(context or {})

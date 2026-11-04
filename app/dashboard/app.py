@@ -58,13 +58,23 @@ from collections import deque
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[2]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+# Streamlit puts this script's folder (app/dashboard) at the front of
+# sys.path, and this file is named app.py, so `import app` would load
+# the script instead of the package. Keep the repo root in front, and
+# drop a non-package module named app if a previous import cached it.
+_root = str(_ROOT)
+if _root in sys.path:
+    sys.path.remove(_root)
+sys.path.insert(0, _root)
+_cached_app = sys.modules.get("app")
+if _cached_app is not None and not hasattr(_cached_app, "__path__"):
+    del sys.modules["app"]
 
 import streamlit as st
 
 from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE, VERSION
 from app.dashboard.activity_tracker import ActivityTracker, format_duration
+from app.dashboard.guided_capture import guided_device_window
 from app.dashboard.guided_ui import render_guided_session
 from app.processing.movement import DataStatus, MovementState
 from app.sensors.contract import FIELDS
@@ -312,11 +322,40 @@ class _LiveReaderPool:
         self._lock = threading.RLock()
         self._reader: _LiveReader | None = None
         self._key: tuple | None = None
+        self._paused = False
+
+    def pause(self) -> None:
+        """Close the live reader and keep the port free until :meth:`resume`."""
+        with self._lock:
+            self._paused = True
+            current = self._reader
+        if current is not None:
+            current.close()
+            current._thread.join(timeout=3.0)
+
+    def resume(self) -> None:
+        """Allow :meth:`get` to open the port again on its next call."""
+        with self._lock:
+            self._paused = False
 
     def get(self, key: tuple, make) -> _LiveReader:
-        """Return the reader matching ``key``, replacing/restarting as needed."""
+        """Return the reader matching ``key``, replacing/restarting as needed.
+
+        While paused, this returns the existing reader without starting a
+        thread, so a guided capture can hold the serial port.
+        """
         with self._lock:
             current = self._reader
+            if self._paused:
+                if current is not None and self._key == key:
+                    return current
+                if current is not None:
+                    current.close()
+                    current._thread.join(timeout=3.0)
+                reader = make()
+                self._reader = reader
+                self._key = key
+                return reader
             if (
                 current is not None
                 and self._key == key
@@ -509,8 +548,19 @@ def main() -> None:
     _render_activity_banner(reader)
 
     guided_tab, live_tab = st.tabs(["Guided session", "Live sensor readings"])
+    def _open_guided_window():
+        return guided_device_window(
+            source_choice,
+            port=_PORT,
+            baud_rate=_BAUD,
+            gate=_pool(_PORT, _BAUD),
+        )
+
     with guided_tab:
-        render_guided_session()
+        render_guided_session(
+            _open_guided_window,
+            uses_device=source_choice == "serial",
+        )
     with live_tab:
         st.subheader("Live sensor readings")
         st.caption(
