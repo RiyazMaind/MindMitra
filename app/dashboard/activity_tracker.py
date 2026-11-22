@@ -35,6 +35,7 @@ and ``summary`` (the live reader already serialises its state behind one).
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
@@ -49,6 +50,8 @@ from app.processing.movement import (
 
 __all__ = ["ActivitySummary", "ActivityTracker", "format_duration"]
 
+_STEP_RATE_WINDOW_SECONDS = 60.0
+
 _TRACKING_STATES = (MovementState.LOW_MOVEMENT, MovementState.BRIEF_MOVEMENT)
 
 
@@ -57,6 +60,7 @@ class ActivitySummary:
     """A point-in-time view of the tracker's state."""
 
     steps: int
+    steps_last_minute: int
     moving: bool
     last_movement_seconds_ago: Optional[float]
     sedentary_seconds: Optional[float]  # study-session seconds; None when unknown
@@ -81,6 +85,7 @@ class ActivitySummary:
     def to_dict(self) -> dict:
         return {
             "steps": self.steps,
+            "steps_last_minute": self.steps_last_minute,
             "moving": self.moving,
             "last_movement_seconds_ago": self.last_movement_seconds_ago,
             "sedentary_seconds": self.sedentary_seconds,
@@ -119,6 +124,7 @@ class ActivityTracker:
 
         self.steps = 0
         self.samples = 0
+        self._step_times: deque = deque(maxlen=4000)
         self._prev_deviation = 0.0
         self._last_step_at: Optional[float] = None
         # Step-gate debounce state (minor/short hand movement is ignored)
@@ -200,6 +206,7 @@ class ActivityTracker:
             ) >= self.step_min_interval_seconds:
                 self.steps += 1
                 self._last_step_at = now
+                self._step_times.append(now)
 
         self._prev_deviation = deviation
 
@@ -218,6 +225,7 @@ class ActivityTracker:
         """Clear all accumulated state (e.g. on a new reader/source)."""
         self.steps = 0
         self.samples = 0
+        self._step_times.clear()
         self._prev_deviation = 0.0
         self._last_step_at = None
         self._motion_started_at = None
@@ -242,8 +250,14 @@ class ActivityTracker:
         session_seconds = self.session.seconds(now)
         last_active_at = self.classifier.last_active_at
 
+        window_start = now - _STEP_RATE_WINDOW_SECONDS
+        steps_last_minute = sum(
+            1 for stamped in self._step_times if window_start <= stamped <= now
+        )
+
         return ActivitySummary(
             steps=self.steps,
+            steps_last_minute=steps_last_minute,
             moving=state in (
                 MovementState.BRIEF_MOVEMENT,
                 MovementState.SUSTAINED_ACTIVITY,

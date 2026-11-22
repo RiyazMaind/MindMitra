@@ -1,25 +1,11 @@
 """MindMitra dashboard (Streamlit entry point).
 
-Two tabs:
-
-    - **Guided session** (default): the student says how they feel, starts a
-      session, and is walked through the recommended activity with a timed,
-      on-screen guide (breathing phases animate and count down; other
-      activities step through their instructions), then logs brief feedback.
-      See :mod:`app.dashboard.guided_ui`.
-    - **Live sensor readings**: exactly what the ESP32-S3 is sending over USB
-      serial, as it arrives - one row per parsed sample in the 11-field
-      contract order.  No questions, buttons, or analysis on screen - missing
-      or non-finite values are shown as blanks, never as zeros.
-    - **Activity banner** (top of the page): rolling-window movement
-      state, the study-session timer with a once-per-interval break
-      reminder, sensor-data freshness, and steps, all measured from the
-      MPU6050 stream while a live stream flows.  The session timer
-      accumulates across brief hand movements and resets only after
-      sustained activity is confirmed; a wrist sensor cannot confirm
-      sitting posture, so the timer is a study session, not proof of
-      sitting.  See :mod:`app.dashboard.activity_tracker`,
-      :mod:`app.processing.movement`, and docs/MOVEMENT_SESSION.md.
+The top of the page is three live graphs, each built from 10-second
+blocks: heart rate (average of detected beats; a firmware 0 is left
+out), GSR (average raw ADC), and steps (count in that block).  There
+is no raw sample table.  Below the graphs, the guided session walks
+the student through a recommended activity.  See
+:mod:`app.dashboard.readouts` and :mod:`app.dashboard.guided_ui`.
 
 The sidebar picks the live data source: a built-in simulator (demo scenes,
 including walking and typing, so movement classification and steps can be
@@ -33,8 +19,7 @@ re-renders that buffer on a timer.  This keeps the port open continuously
 and lets the page repaint reliably (a long-running read loop inside the
 script itself can leave the UI frozen on its first frame).  The reader also
 reconnects when the USB device re-enumerates or the stream goes quiet, so
-monitoring resumes on its own instead of hanging on a stale handle.  Newest
-rows are shown first, with a live rate/age readout.
+monitoring resumes on its own instead of hanging on a stale handle.
 
 Run from the repository root::
 
@@ -76,12 +61,12 @@ from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE, VERSION
 from app.dashboard.activity_tracker import ActivityTracker, format_duration
 from app.dashboard.guided_capture import guided_device_window
 from app.dashboard.guided_ui import render_guided_session
-from app.processing.movement import DataStatus, MovementState
-from app.sensors.contract import FIELDS
-from app.sensors.parser import ParseStatus, describe_line, parse_line
+from app.dashboard.readouts import render_trend_graphs, ten_second_trends
+from app.processing.movement import DataStatus
+from app.sensors.parser import ParseStatus, parse_line
 from app.sensors.sources import SerialSource, SimulatedSource
 
-_MAX_ROWS = 200
+_TRACE_SAMPLES = 4000  # a little over two minutes at 25 Hz
 _REFRESH_SECONDS = 0.5
 _RECONNECT_SECONDS = 3.0
 _STALE_SECONDS = 10.0
@@ -110,33 +95,6 @@ def _break_reminder_seconds() -> float:
     return float(MOVEMENT.get("break_reminder_seconds", 2700.0))
 
 
-def _row(reading) -> dict:
-    """One row in contract field order; None becomes a blank, never a zero."""
-    return {
-        name: ("" if getattr(reading, name) is None else getattr(reading, name))
-        for name in FIELDS
-    }
-
-
-def _markdown_table(rows) -> str:
-    """Render rows as a plain Markdown table.
-
-    Deliberately avoids ``st.dataframe``/``st.table``: those import pandas,
-    which imports numpy, and some locked-down environments block numpy's
-    compiled ``mtrand`` module via Application Control policy.  A text table
-    needs neither library.
-    """
-    if not rows:
-        return "_No rows yet._"
-    header = "| " + " | ".join(FIELDS) + " |"
-    separator = "| " + " | ".join(["---"] * len(FIELDS)) + " |"
-    body = [
-        "| " + " | ".join(str(row[name]) for name in FIELDS) + " |"
-        for row in rows
-    ]
-    return "\n".join([header, separator, *body])
-
-
 class _LiveReader:
     """Owns the serial port on a background thread and buffers parsed rows."""
 
@@ -157,7 +115,7 @@ class _LiveReader:
         self.sim_rate = sim_rate
         self.sim_seed = sim_seed
         self._lock = threading.Lock()
-        self._rows: deque = deque(maxlen=_MAX_ROWS)
+        self._trace: deque = deque(maxlen=_TRACE_SAMPLES)
         self._counts = {"rows": 0, "skipped": 0, "malformed": 0, "wrong": 0}
         self._status = f"Connecting to {port} at {baud_rate} baud..."
         self._error: str | None = None
@@ -166,7 +124,6 @@ class _LiveReader:
         self._last_line_at: float | None = None
         self._opened_at: float | None = None
         self._recent: deque = deque(maxlen=4096)
-        self._rejected: deque = deque(maxlen=20)
         self._reconnects = 0
         self.tracker = ActivityTracker(
             config={"break_reminder_seconds": _break_reminder_seconds()}
@@ -185,14 +142,13 @@ class _LiveReader:
             cutoff = now - _RATE_WINDOW_SECONDS
             recent = sum(1 for t in self._recent if t >= cutoff)
             return {
-                "rows": list(self._rows)[::-1],  # newest first
+                "trace": list(self._trace),
                 "counts": dict(self._counts),
                 "status": self._status,
                 "error": self._error,
                 "heartbeat": self._heartbeat,
                 "timeouts": self._timeouts,
                 "reconnects": self._reconnects,
-                "rejected": list(self._rejected),
                 "rate": recent / _RATE_WINDOW_SECONDS,
                 "last_line_ago": (
                     None if self._last_line_at is None else now - self._last_line_at
@@ -217,16 +173,22 @@ class _LiveReader:
         with self._lock:
             self._heartbeat += 1
             if outcome.status == ParseStatus.OK:
-                self._rows.append(_row(outcome.reading))
+                reading = outcome.reading
+                steps_before = self.tracker.steps
+                self.tracker.feed(reading, now=now)
+                step = self.tracker.steps - steps_before
+                self._trace.append({
+                    "t": now,
+                    "bpm": reading.bpm,
+                    "gsr": reading.gsr_adc,
+                    "step": step if step > 0 else 0,
+                })
                 self._recent.append(now)
                 self._counts["rows"] += 1
-                self.tracker.feed(outcome.reading, now=now)
             elif outcome.status == ParseStatus.WRONG_FIELD_COUNT:
                 self._counts["wrong"] += 1
-                self._rejected.append(describe_line(outcome.raw_line))
             elif outcome.status == ParseStatus.MALFORMED:
                 self._counts["malformed"] += 1
-                self._rejected.append(describe_line(outcome.raw_line))
             elif outcome.status == ParseStatus.SKIPPED:
                 self._counts["skipped"] += 1
 
@@ -421,60 +383,40 @@ def _reader_for(choice: str) -> _LiveReader:
     )
 
 
+def _show_html(html: str) -> None:
+    """Mount dashboard HTML inline, or in an iframe on older Streamlit."""
+    render = getattr(st, "html", None)
+    if render is not None:
+        try:
+            render(html)
+            return
+        except TypeError:
+            pass
+    st.components.v1.html(html, height=460, scrolling=False)
+
+
 @st.fragment(run_every=_REFRESH_SECONDS)
 def _render_activity_banner(reader: _LiveReader) -> None:
-    """Movement state + study session + sensor status, with a walk nudge.
+    """10-second heart-rate, GSR, and step graphs, plus the walk nudge.
 
-    A fragment (like the live table) so it keeps ticking while the page sits
-    idle - a reminder to stand up must appear without any interaction.  The
-    reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
+    A fragment so the graphs keep ticking while the page sits idle.
+    The reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
     """
     warn_seconds = _break_reminder_seconds()
     snap = reader.snapshot()
     activity = snap["activity"]
     age = snap["last_line_ago"]
 
-    if age is None or (snap["error"] and age is None):
-        st.caption(
-            "Activity (movement state / study session) appears once live "
-            "sensor data starts arriving..."
-        )
-        return
+    if snap["error"] and age is None:
+        st.error(snap["error"])
 
-    state_labels = {
-        MovementState.LOW_MOVEMENT: "Low (still)",
-        MovementState.BRIEF_MOVEMENT: "Brief movement",
-        MovementState.SUSTAINED_ACTIVITY: "Sustained activity",
-        MovementState.UNKNOWN: "Assessing\u2026",
-    }
-    status_labels = {
-        DataStatus.OK: "Live",
-        DataStatus.STALE: "Stale",
-        DataStatus.MISSING: "No data",
-    }
+    trends = ten_second_trends(snap.get("trace") or [], time.monotonic())
+    _show_html(render_trend_graphs(trends))
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Steps", f"{activity.steps}")
-    c2.metric("Movement", state_labels[activity.movement_state])
-    c3.metric("Study session", format_duration(activity.sedentary_seconds))
-    c4.metric("Sensor", status_labels[activity.data_status])
-
-    if activity.data_status is not DataStatus.OK:
+    if activity.data_status is not DataStatus.OK and age is not None:
         st.info(
-            "Sensor data is not arriving - the study-session timer is "
-            "paused. Missing data is treated as unknown, never as proof "
-            "of sitting or of movement."
-        )
-    else:
-        window = activity.window
-        coverage = "" if window is None else (
-            f" Last window: {window.coverage * 100:.0f}% coverage, "
-            f"active fraction {window.active_fraction * 100:.0f}%."
-        )
-        st.caption(
-            "Movement comes from the wrist IMU (motion only - it cannot "
-            "confirm sitting posture, so the timer is a study session, "
-            "not proof of sitting; docs/MOVEMENT_SESSION.md)." + coverage
+            "Sensor data is not arriving. Missing data is left blank, "
+            "not shown as zero."
         )
 
     session = activity.sedentary_seconds
@@ -499,39 +441,6 @@ def _render_activity_banner(reader: _LiveReader) -> None:
             )
 
 
-@st.fragment(run_every=_REFRESH_SECONDS)
-def _render(reader: _LiveReader) -> None:
-    snap = reader.snapshot()
-    age = "never" if snap["last_line_ago"] is None else f"{snap['last_line_ago']:.1f}s ago"
-    if snap["error"]:
-        st.error(f"{snap['status']} -- {snap['error']}")
-    else:
-        st.success(f"{snap['status']} | last data line: {age}")
-
-    counts = snap["counts"]
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Rows", f"{counts['rows']}")
-    c2.metric("Rate (last 5s)", f"{snap['rate']:.1f}/s")
-    c3.metric("Last line", age)
-    c4.metric("Reconnects", f"{snap['reconnects']}")
-    st.caption(
-        f"skipped: {counts['skipped']} | malformed: {counts['malformed']} | "
-        f"wrong fields: {counts['wrong']} | reads: {snap['heartbeat']} | "
-        f"timeouts: {snap['timeouts']}"
-    )
-
-    # Temporary diagnostic: show the raw bytes of rejected lines with the
-    # number of fields the parser detected, so a mis-formatted stream (or a
-    # baud/port mismatch) can be identified from the exact input.
-    if snap["rejected"]:
-        with st.expander(
-            f"Rejected lines (diagnostic, last {len(snap['rejected'])})"
-        ):
-            st.code("\n".join(snap["rejected"]), language="text")
-
-    st.markdown(_markdown_table(snap["rows"]))
-
-
 def main() -> None:
     st.set_page_config(page_title=f"{PROJECT_NAME} v{VERSION}", layout="wide")
     st.title(f"{PROJECT_NAME} v{VERSION}")
@@ -544,10 +453,8 @@ def main() -> None:
     source_choice = _choose_source()
     reader = _reader_for(source_choice)
 
-    st.subheader("Activity")
     _render_activity_banner(reader)
 
-    guided_tab, live_tab = st.tabs(["Guided session", "Live sensor readings"])
     def _open_guided_window():
         return guided_device_window(
             source_choice,
@@ -556,27 +463,10 @@ def main() -> None:
             gate=_pool(_PORT, _BAUD),
         )
 
-    with guided_tab:
-        render_guided_session(
-            _open_guided_window,
-            uses_device=source_choice == "serial",
-        )
-    with live_tab:
-        st.subheader("Live sensor readings")
-        st.caption(
-            "Exactly what the device sends, as it arrives (newest first). A "
-            "blank cell is a missing/non-finite value (stored as null, never "
-            "zero). Units are uncalibrated; this prototype does not detect or "
-            "classify stress. "
-            "Source: "
-            + (
-                f"simulator demo, '{source_choice.split(':', 1)[1]}' scene"
-                if source_choice.startswith("simulated:")
-                else f"serial port {_PORT} at {_BAUD} baud"
-            )
-            + "."
-        )
-        _render(reader)
+    render_guided_session(
+        _open_guided_window,
+        uses_device=source_choice == "serial",
+    )
 
 
 if __name__ == "__main__":

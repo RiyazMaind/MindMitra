@@ -140,6 +140,21 @@ def test_rising_edge_counts_exactly_one_step():
     assert tracker.summary(now=now + 2.0).steps == 2
 
 
+def test_steps_last_minute_ignores_older_steps():
+    tracker = ActivityTracker(config={"movement_min_duration_seconds": 0.0})
+    now = 1_000.0
+    tracker.feed(_fake(9.81), now=now)
+    tracker.feed(_fake(11.5), now=now + 0.5)  # step, then ages out of the minute
+    tracker.feed(_fake(9.9), now=now + 70.0)
+    tracker.feed(_fake(11.6), now=now + 70.5)  # step inside the last minute
+    summary = tracker.summary(now=now + 71.0)
+    assert summary.steps == 2
+    assert summary.steps_last_minute == 1
+    assert summary.to_dict()["steps_last_minute"] == 1
+    tracker.reset()
+    assert tracker.summary(now=now + 71.0).steps_last_minute == 0
+
+
 def test_cadence_cap_clamps_rapid_edges():
     tracker = ActivityTracker(config={"movement_min_duration_seconds": 0.0})
     now = 1_000.0
