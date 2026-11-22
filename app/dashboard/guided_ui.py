@@ -52,6 +52,7 @@ from app.config import (
 )
 from app.pilot.consent import ConsentRequired, PilotSourceError
 from app.dashboard.guided_capture import WindowSourceChanged, require_same_source
+from app.dashboard.insights import build_session_insight, trace_levels
 from app.dashboard.service import DashboardService, StartedSession
 from app.database import Database
 from app.database.schema import migrate
@@ -65,6 +66,13 @@ _HELPED_OPTIONS = {
     "Not really": False,
 }
 _PLAYER_FALLBACK_HEIGHT = 560
+
+
+def chosen_student_id(*, choice: str, selected: str, new_id: str) -> str:
+    """The id for this session: a saved one, or the new one just typed."""
+    if choice == "new":
+        return (new_id or "").strip()
+    return (selected or "").strip()
 
 
 # ── service / database (shared for the life of the server process) ───
@@ -104,7 +112,11 @@ _DEFAULTS = {
     "guide_result": None,
     "guide_student": "student",
     "guide_device": False,
+    "guide_before_samples": None,
+    "guide_after_samples": None,
 }
+
+_LIVE_WINDOW_SECONDS = 30.0
 
 
 def _init_state() -> None:
@@ -119,7 +131,9 @@ def _reset() -> None:
 
 # ── public entry point ───────────────────────────────────────────────
 
-def render_guided_session(open_window=None, *, uses_device: bool = False) -> None:
+def render_guided_session(
+    open_window=None, *, uses_device: bool = False, live_snapshot=None
+) -> None:
     """Render the whole guided-session flow for the current stage.
 
     ``open_window`` is a zero-argument context manager. For a serial
@@ -132,9 +146,11 @@ def render_guided_session(open_window=None, *, uses_device: bool = False) -> Non
     stage = st.session_state["guide_stage"]
 
     if stage == "select":
-        _render_select(service, open_window, uses_device=uses_device)
+        _render_select(
+            service, open_window, uses_device=uses_device, live_snapshot=live_snapshot
+        )
     elif stage == "active":
-        _render_active(service, open_window)
+        _render_active(service, open_window, live_snapshot=live_snapshot)
     elif stage == "feedback":
         _render_feedback(service, open_window)
     else:
@@ -168,6 +184,38 @@ def _forget_id(service: DashboardService, student: str, *, erase: bool) -> None:
         st.warning(f"Could not update that id: {exc}")
 
 
+def _pick_student(service: DashboardService) -> str:
+    """Select a saved anonymous id, or type a new one."""
+    ss = st.session_state
+    known = service.db.list_student_ids()
+    ss.setdefault("guide_id_choice", "existing" if known else "new")
+    choice = st.radio(
+        "Anonymous student id",
+        options=["existing", "new"],
+        format_func=lambda key: (
+            "Select a saved id" if key == "existing" else "Add a new student"
+        ),
+        horizontal=True,
+        key="guide_id_choice",
+    )
+    if choice == "new":
+        new_id = st.text_input(
+            "New anonymous student id",
+            placeholder="A short name only you recognise",
+        )
+        return chosen_student_id(choice="new", selected="", new_id=new_id)
+    if not known:
+        st.caption("No saved ids yet. Choose Add a new student.")
+        return ""
+    saved = ss.get("guide_saved_id")
+    if saved not in known:
+        ss.pop("guide_saved_id", None)
+        if ss.get("guide_student") in known:
+            ss["guide_saved_id"] = ss["guide_student"]
+    selected = st.selectbox("Saved anonymous ids", options=known, key="guide_saved_id")
+    return chosen_student_id(choice="existing", selected=selected, new_id="")
+
+
 def _raw_dir() -> str:
     root = Path(RAW_DATA_DIR)
     if not root.is_absolute():
@@ -175,7 +223,9 @@ def _raw_dir() -> str:
     return str(root)
 
 
-def _render_select(service: DashboardService, open_window, *, uses_device: bool) -> None:
+def _render_select(
+    service: DashboardService, open_window, *, uses_device: bool, live_snapshot=None
+) -> None:
     ss = st.session_state
 
     st.caption(
@@ -201,9 +251,8 @@ def _render_select(service: DashboardService, open_window, *, uses_device: bool)
     need = FEELINGS[feeling]["need"]
     st.caption(f"Guided toward: **{NEEDS[need]['label']}**")
 
-    col_time, col_id = st.columns([3, 2])
-    minutes = col_time.slider("Time available (minutes)", 1, 15, 3)
-    student = col_id.text_input("Anonymous student id", value=ss["guide_student"])
+    minutes = st.slider("Time available (minutes)", 1, 15, 3)
+    student = _pick_student(service)
     agreed = st.checkbox(
         "I agree to take part in the consented pilot",
         help=(
@@ -247,9 +296,13 @@ def _render_select(service: DashboardService, open_window, *, uses_device: bool)
     )
 
     if st.button("Start session", type="primary"):
+        before_samples = _recent_samples(live_snapshot)
         preferences = () if pick == "auto" else (pick,)
         student_id = student.strip()
-        if agreed and (not student_id or student_id == "student"):
+        if not student_id:
+            st.warning("Select a saved id, or add a new student.")
+            return
+        if agreed and student_id == "student":
             st.warning(
                 "Choose a pseudonymous id for the pilot. "
                 "The shared placeholder is refused."
@@ -277,7 +330,7 @@ def _render_select(service: DashboardService, open_window, *, uses_device: bool)
                         )
                     else:
                         started = service.start_session(
-                            student_id=student_id or "student",
+                            student_id=student_id,
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
@@ -300,6 +353,8 @@ def _render_select(service: DashboardService, open_window, *, uses_device: bool)
             return
 
         ss["guide_student"] = student.strip() or "student"
+        ss["guide_before_samples"] = before_samples
+        ss["guide_after_samples"] = None
         ss["guide_device"] = source is not None
         ss["guide_started"] = started
         ss["guide_pattern"] = None
@@ -316,7 +371,7 @@ def _render_select(service: DashboardService, open_window, *, uses_device: bool)
 
 # ── stage: follow the guided activity ────────────────────────────────
 
-def _render_active(service: DashboardService, open_window) -> None:
+def _render_active(service: DashboardService, open_window, live_snapshot=None) -> None:
     ss = st.session_state
     started: StartedSession = ss["guide_started"]
     activity = started.activity
@@ -337,8 +392,9 @@ def _render_active(service: DashboardService, open_window) -> None:
     if notes:
         st.caption("  |  ".join(notes))
 
-    if ss["guide_plan"].is_breathing:
-        names = list(pattern_names())
+    pace_choices = list(GUIDED.get("choice_patterns") or pattern_names())
+    if ss["guide_plan"].is_breathing and ss.get("guide_pattern") in pace_choices:
+        names = pace_choices
         current = ss["guide_pattern"] if ss["guide_pattern"] in names else names[0]
         chosen = st.radio(
             "Breathing pace",
@@ -368,6 +424,9 @@ def _render_active(service: DashboardService, open_window) -> None:
 
     done_col, cancel_col = st.columns([2, 1])
     if done_col.button("Finished - give feedback", type="primary"):
+        ss["guide_after_samples"] = _recent_samples(
+            live_snapshot, not_before=ss.get("guide_started_at")
+        )
         ss["guide_completed"] = True
         ss["guide_stage"] = "feedback"
         st.rerun()
@@ -388,7 +447,10 @@ def _render_active(service: DashboardService, open_window) -> None:
 def _render_feedback(service: DashboardService, open_window) -> None:
     ss = st.session_state
     st.markdown("### How was that?")
-    st.caption("Your own report is kept separate from the sensor readings.")
+    st.caption(
+        "Your answer says whether it helped. The summary puts that next to "
+        "how heart rate and GSR changed."
+    )
 
     helped_label = st.radio(
         "Did this help?", options=list(_HELPED_OPTIONS.keys()), horizontal=True
@@ -420,34 +482,9 @@ def _render_summary() -> None:
     service = _service()
     result = ss.get("guide_result")
 
-    st.success("Session logged. Thanks for checking in.")
+    st.success("Session logged.")
     if result is not None:
-        analysis = result.analysis
-        col1, col2 = st.columns(2)
-        with col1:
-            st.metric(
-                "Activity",
-                result.started.activity.name if result.started.activity else "-",
-            )
-            st.metric("Duration", f"{analysis.duration_seconds or 0}s")
-        with col2:
-            subj = analysis.subjective_score
-            st.metric("Your rating", "-" if subj is None else f"{subj * 100:.0f}%")
-            if analysis.physiological.reliable:
-                delta = analysis.physiological.hr_median_delta
-                st.metric(
-                    "Heart-rate change",
-                    "-" if delta is None else f"{delta:+.1f} bpm",
-                )
-            else:
-                st.metric("Sensor response", "not reliable")
-
-        st.caption(
-            "A sensor change is an observation, not proof the activity caused "
-            "it. Your own report is what guides future suggestions."
-        )
-
-    st.caption("MindMitra will use this to adjust future recommendations.")
+        _render_insight(service, result)
     st.divider()
     st.subheader("Your data")
     student_id = ss.get("guide_student") or "student"
@@ -485,6 +522,147 @@ def _render_summary() -> None:
     if st.button("Start another session", type="primary"):
         _reset()
         st.rerun()
+
+
+def _window_level(window, group: str, field: str):
+    """A feature value, or None when that window has no usable number."""
+    if window is None:
+        return None
+    feature = getattr(getattr(window, group), field)
+    if not getattr(feature, "available", False):
+        return None
+    return feature.value
+
+
+def _recent_samples(live_snapshot, *, not_before: float | None = None) -> list:
+    """Samples from the live graphs over the last 30 seconds.
+
+    ``not_before`` keeps the end-of-activity window from overlapping the
+    readings taken just before the activity started.
+    """
+    if live_snapshot is None:
+        return []
+    try:
+        snap = live_snapshot() or {}
+    except Exception:
+        return []
+    trace = list(snap.get("trace") or [])
+    if not trace:
+        return []
+    now = time.monotonic()
+    start = now - _LIVE_WINDOW_SECONDS
+    if not_before is not None:
+        start = max(start, float(not_before))
+    kept = []
+    for row in trace:
+        try:
+            stamp = float(row.get("t"))
+        except (TypeError, ValueError):
+            continue
+        if start <= stamp <= now:
+            kept.append(row)
+    return kept
+
+
+def _live_or_window(samples, window_before, window_after, field: str):
+    """Prefer the live-graph window when this session captured one."""
+    if samples is None:
+        return window_before, window_after
+    before_samples, after_samples = samples
+    if not before_samples and not after_samples:
+        return window_before, window_after
+    before = trace_levels(before_samples)
+    after = trace_levels(after_samples)
+    return getattr(before, field), getattr(after, field)
+
+
+def _render_insight(service: DashboardService, result) -> None:
+    """Before/after readings, the student's answer, and past help."""
+    analysis = result.analysis
+    activity = result.started.activity
+    activity_name = activity.name if activity is not None else result.activity_id
+    student_id = result.student_id
+    try:
+        history = [
+            row
+            for row in service.history(student_id, limit=50)
+            if row["response_id"] != result.response_id
+        ]
+    except Exception:
+        history = []
+    names = {}
+    for row in history:
+        activity_id = row["activity_id"]
+        if activity_id in names:
+            continue
+        match = service.catalog.get(activity_id)
+        names[activity_id] = match.name if match is not None else activity_id
+    ss = st.session_state
+    live_samples = (ss.get("guide_before_samples"), ss.get("guide_after_samples"))
+    heart_before, heart_after = _live_or_window(
+        live_samples,
+        _window_level(result.started.pre_window, "heart_rate", "median_bpm"),
+        _window_level(result.post_window, "heart_rate", "median_bpm"),
+        "heart",
+    )
+    gsr_before, gsr_after = _live_or_window(
+        live_samples,
+        _window_level(result.started.pre_window, "gsr", "median_adc"),
+        _window_level(result.post_window, "gsr", "median_adc"),
+        "gsr",
+    )
+    steps_before, steps_after = _live_or_window(
+        live_samples, None, None, "steps"
+    )
+    used_live = bool(live_samples[0] or live_samples[1])
+    insight = build_session_insight(
+        activity_name=activity_name,
+        activity_id=result.activity_id,
+        helped=analysis.subjective.helped,
+        heart_before=heart_before,
+        heart_after=heart_after,
+        gsr_before=gsr_before,
+        gsr_after=gsr_after,
+        comparison_steady=bool(analysis.physiological.reliable),
+        history=history,
+        activity_names=names,
+        steps_before=None if steps_before is None else int(steps_before),
+        steps_after=None if steps_after is None else int(steps_after),
+    )
+
+    st.markdown(f"### {activity_name}")
+    st.markdown("#### How this went")
+    st.markdown(insight.helped_sentence)
+    if analysis.duration_seconds:
+        st.caption(f"About {analysis.duration_seconds} seconds.")
+
+    st.markdown("#### What changed")
+    if used_live:
+        st.caption(
+            "Taken from the graphs: the 30 seconds before you started, "
+            "and the last 30 seconds of the activity."
+        )
+    if insight.steps_sentence:
+        heart_col, gsr_col, steps_col = st.columns(3)
+        steps_col.markdown(insight.steps_sentence)
+    else:
+        heart_col, gsr_col = st.columns(2)
+    heart_col.markdown(insight.heart_sentence)
+    gsr_col.markdown(insight.gsr_sentence)
+
+    st.markdown("#### What has helped you before")
+    st.markdown(insight.past_sentence)
+    for item in insight.past:
+        st.caption(
+            f"{item.activity_name}: you said it helped "
+            f"{item.helped_count} of {item.tried_count} times."
+        )
+
+    extras = [line for line in insight.lines if line != insight.helped_sentence]
+    if extras:
+        st.markdown("#### Insight")
+        for line in extras:
+            st.markdown(line)
 
 
 # ── internal helpers ─────────────────────────────────────────────────

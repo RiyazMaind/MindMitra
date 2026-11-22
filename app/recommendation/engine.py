@@ -228,6 +228,18 @@ class RecommendationEngine:
 
     # ── scoring ──────────────────────────────────────────────────────
 
+    def _model2_allowed(self, state: Optional[str]) -> bool:
+        """Blend Model 2 only after this student has their own feedback.
+
+        A new student has no outcomes yet. The synthetic predictor must
+        not replace the catalogue's first suggestion for them.
+        """
+        if state is None or self.model2 is None:
+            return False
+        if self.history is None:
+            return True
+        return bool(getattr(self.history, "has_feedback", False))
+
     def _effective_state(self, request: RecommendationRequest) -> Optional[str]:
         """The state to use as context, or None for Phase A/B behaviour."""
         state = request.state
@@ -274,7 +286,7 @@ class RecommendationEngine:
         base_score = sum(components[k] * weights[k] for k in components) / total_weight
 
         score = _clip(base_score)
-        if state is not None and self.model2 is not None:
+        if self._model2_allowed(state):
             helpfulness = self._helpfulness_fit(activity, request, state)
             if helpfulness is not None:
                 blend = float(MODEL2["blend_weight"])
@@ -299,7 +311,15 @@ class RecommendationEngine:
 
     @staticmethod
     def _need_fit(activity: Activity, need: str) -> float:
-        return 1.0 if activity.suits_need(need) else 0.0
+        if not activity.suits_need(need):
+            return 0.0
+        # A ranked catalogue names the activity to try first. Other
+        # matches stay available, but they do not tie with that first pick.
+        if need in activity.best_for:
+            return 1.0
+        if activity.ranked:
+            return 0.65
+        return 1.0
 
     @staticmethod
     def _time_fit(activity: Activity, available_time_seconds: Optional[int]) -> float:

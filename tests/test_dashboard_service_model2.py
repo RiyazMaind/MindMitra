@@ -82,7 +82,9 @@ def test_start_session_records_state_context(db):
     row = db.get_session(started.session_id)
     assert row["state_label"] == "MEDIUM"
     assert row["state_confidence"] == pytest.approx(0.9)
-    assert started.recommendation.state == "MEDIUM"
+    # No personal feedback yet, so the catalogue pick is kept.
+    assert started.recommendation.state is None
+    assert started.recommendation.recommended.activity_id == "slow_breathing"
 
 
 def test_start_session_uses_model2_method(db):
@@ -91,12 +93,13 @@ def test_start_session_uses_model2_method(db):
         model2=FakePredictor({"box_breathing": 0.9, "body_scan": 0.2}),
     )
     started = start(service)
-    assert started.recommendation.method == MODEL2["engine_version"]
+    assert started.recommendation.method == "rules-v1"
+    session = db.get_session(started.session_id)
+    assert session["state_label"] == "MEDIUM"
     rec = db.conn.execute(
-        "SELECT state_label, method FROM recommendations"
+        "SELECT method FROM recommendations"
     ).fetchone()
-    assert rec["state_label"] == "MEDIUM"
-    assert rec["method"] == MODEL2["engine_version"]
+    assert rec["method"] == "rules-v1"
 
 
 def test_estimator_receives_captured_readings(db):

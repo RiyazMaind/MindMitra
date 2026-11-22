@@ -21,10 +21,16 @@ from app.config import QUALITY
 from app.dashboard.activity_tracker import format_duration
 from app.processing.movement import DataStatus, MovementState
 
-# The big number uses a longer median than one bar. A 10-second block of
-# this wrist estimator can swing by more than 10 bpm; 30 seconds is long
-# enough for one noisy patch to stop looking like a change in heart rate.
-_HEADLINE_SECONDS = 30.0
+# The screen publishes one finished block, then holds it. Samples keep
+# arriving in the background, but they stay off the page until this
+# block closes. The firmware will report a beat down to 30 bpm, and a
+# sensor that is not on skin often lands just above that, around 35.
+# A school display treats anything under 45 as no beat. On-skin infrared
+# in the bench capture sits near 90,000–130,000 counts; below 50,000 the
+# optical sensor is not on skin, so that beat is left out too.
+_DISPLAY_SECONDS = 10.0
+_DISPLAY_BPM_MIN = 45.0
+_IR_ON_SKIN_MIN = 50_000
 
 _MOVEMENT_LABELS = {
     MovementState.LOW_MOVEMENT: "Low movement",
@@ -142,7 +148,7 @@ def steps_readout(summary) -> StepsReadout:
 
 @dataclass(frozen=True)
 class TrendPoint:
-    """One 10-second block. None means the block had no samples."""
+    """One finished block. None means that block had no samples."""
 
     bpm: Optional[float]
     gsr: Optional[float]
@@ -151,7 +157,7 @@ class TrendPoint:
 
 @dataclass(frozen=True)
 class TenSecondTrends:
-    """Latest 10-second block, plus the older blocks drawn behind it."""
+    """Latest finished 10-second block, plus the older blocks behind it."""
 
     bpm: Optional[float]
     gsr: Optional[float]
@@ -163,50 +169,38 @@ def ten_second_trends(
     samples: Sequence[dict],
     now: float,
     *,
-    window: float = 10.0,
+    window: float = _DISPLAY_SECONDS,
     history: float = 120.0,
     bpm_min: float = QUALITY["bpm_min"],
     bpm_max: float = QUALITY["bpm_max"],
 ) -> TenSecondTrends:
-    """Median heart rate and GSR over each 10-second block, and sum steps.
+    """Average heart rate and GSR for each finished block, and sum steps.
 
     ``samples`` are oldest or newest; each needs ``t`` (seconds), ``bpm``,
     ``gsr``, and ``step`` (steps counted on that sample, not a running
-    total).     A firmware BPM of 0 is left out. The median keeps one spiked beat
-    or one contact glitch from moving the reading. A block with no
-    samples stays empty instead of becoming zero.     The newest block supplies the step count. Heart rate and GSR
-    numbers are the median of the last 30 seconds.
+    total). A firmware BPM of 0 is left out, and so is a beat that is too
+    low to be a pulse on this sensor or that arrived while infrared shows
+    the sensor is off the skin. The open block is not drawn: the numbers
+    stay on the previous average until the next 10 seconds have elapsed.
+    A block with no samples stays empty instead of becoming zero.
     """
+    period = float(window) if float(window) > 0 else _DISPLAY_SECONDS
     ordered = sorted(samples or (), key=lambda row: _sample_time(row))
-    count = max(1, int(round(float(history) / float(window))))
-    first = float(now) - count * float(window)
+    boundary = math.floor(float(now) / period) * period
+    count = max(1, int(round(float(history) / period)))
     points = []
     for index in range(count):
-        start = first + index * float(window)
-        end = start + float(window)
-        if index == count - 1:
-            chunk = [
-                row for row in ordered
-                if start <= _sample_time(row) <= float(now)
-            ]
-        else:
-            chunk = [
-                row for row in ordered
-                if start <= _sample_time(row) < end
-            ]
+        end = boundary - (count - 1 - index) * period
+        start = end - period
+        chunk = [
+            row for row in ordered
+            if start <= _sample_time(row) < end
+        ]
         points.append(_bucket(chunk, bpm_min=bpm_min, bpm_max=bpm_max))
     latest = points[-1]
-    shown = _bucket(
-        [
-            row for row in ordered
-            if float(now) - _HEADLINE_SECONDS <= _sample_time(row) <= float(now)
-        ],
-        bpm_min=bpm_min,
-        bpm_max=bpm_max,
-    )
     return TenSecondTrends(
-        bpm=shown.bpm,
-        gsr=shown.gsr,
+        bpm=latest.bpm,
+        gsr=latest.gsr,
         steps=latest.steps,
         points=tuple(points),
     )
@@ -221,10 +215,12 @@ def render_trend_graphs(trends: TenSecondTrends) -> str:
             "mm-hr",
             format_bpm(trends.bpm),
             "bpm",
-            "30-second median",
+            "10-second average",
             [point.bpm for point in trends.points],
             "Unvalidated wrist estimate, not a medical heart rate. "
-            "The number is the median of 30 seconds, so one noisy patch does not swing it.",
+            "The number is the average of the last finished 10 seconds "
+            "and stays still while the next 10 seconds are collected. "
+            "A sensor that is not on skin shows no beat.",
             min_span=40.0,
         )
         + _trend_card(
@@ -232,10 +228,10 @@ def render_trend_graphs(trends: TenSecondTrends) -> str:
             "mm-gsr",
             _format_gsr(trends.gsr),
             "ADC",
-            "30-second median",
+            "10-second average",
             [point.gsr for point in trends.points],
-            "The number is the median sensor count over 30 seconds. "
-            "The scale stays wide so contact noise stays small.",
+            "The number is the average sensor count of the last finished "
+            "10 seconds. The scale stays wide so contact noise stays small.",
             min_span=400.0,
         )
         + _trend_card(
@@ -245,7 +241,7 @@ def render_trend_graphs(trends: TenSecondTrends) -> str:
             "in 10 s",
             "10-second count",
             [None if point.steps is None else float(point.steps) for point in trends.points],
-            "Steps counted in each 10-second block. Approximate, not a sport tracker.",
+            "Steps counted in each finished 10-second block. Approximate, not a sport tracker.",
             min_span=10.0,
         )
         + _STYLE
@@ -283,7 +279,12 @@ def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPo
     conductances = []
     steps = 0
     for row in chunk:
-        bpm = _valid_bpm(row.get("bpm"), bpm_min=bpm_min, bpm_max=bpm_max)
+        bpm = accepted_bpm(
+            row.get("bpm"),
+            ir=row.get("ir"),
+            bpm_min=bpm_min,
+            bpm_max=bpm_max,
+        )
         if bpm is not None:
             beats.append(bpm)
         gsr = _valid_gsr(row.get("gsr"))
@@ -296,8 +297,8 @@ def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPo
         if step > 0:
             steps += step
     return TrendPoint(
-        None if not beats else statistics.median(beats),
-        None if not conductances else statistics.median(conductances),
+        None if not beats else float(statistics.mean(beats)),
+        None if not conductances else float(statistics.mean(conductances)),
         steps,
     )
 
@@ -317,7 +318,7 @@ def _trend_card(title, css, value, unit, detail, series, note, *, min_span: floa
         f"<span class=\"mm-unit\">{unit}</span></div>"
         f"<p class=\"mm-sub\">{detail}</p>"
         f"{_bars(series, min_span=min_span)}"
-        f"<p class=\"mm-note\">{note} Each bar is 10 seconds, oldest to newest.</p>"
+        f"<p class=\"mm-note\">{note} Each bar is one finished 10 seconds, oldest to newest.</p>"
         "</section>"
     )
 
@@ -371,6 +372,31 @@ def format_bpm(value: Optional[float]) -> str:
     if rounded == int(rounded):
         return str(int(rounded))
     return f"{rounded:.1f}"
+
+
+def accepted_bpm(
+    value,
+    *,
+    ir=None,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+) -> Optional[float]:
+    """A beat the live screen may show.
+
+    Infrared below the on-skin level means the optical sensor is not on
+    skin, so the firmware number is ignored. A value under the display
+    floor is the same no-contact noise band and is ignored as well.
+    Missing infrared does not invent contact; the floor still applies.
+    """
+    if ir is not None and ir != "":
+        try:
+            level = float(ir)
+        except (TypeError, ValueError):
+            level = None
+        if level is None or not math.isfinite(level) or level < _IR_ON_SKIN_MIN:
+            return None
+    floor = max(float(bpm_min), _DISPLAY_BPM_MIN)
+    return _valid_bpm(value, bpm_min=floor, bpm_max=bpm_max)
 
 
 def _valid_bpm(value, *, bpm_min: float, bpm_max: float) -> Optional[float]:

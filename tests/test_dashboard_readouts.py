@@ -154,46 +154,47 @@ def test_ten_second_averages_ignore_a_zero_heart_rate():
         {"t": 3.0, "bpm": 80, "gsr": 300, "step": 1},
         {"t": 12.0, "bpm": 90, "gsr": 400, "step": 1},
     ]
-    view = ten_second_trends(samples, now=20.0, history=20.0)
-    assert [point.bpm for point in view.points] == [75.0, 90.0]
-    assert [point.gsr for point in view.points] == [200.0, 400.0]
-    assert [point.steps for point in view.points] == [1, 1]
-    # The bars stay 10-second blocks. The number is the median of the
-    # last 30 seconds, so the newest block cannot swing it by itself.
-    assert view.bpm == 80.0
-    assert view.gsr == 250.0
+    view = ten_second_trends(samples, now=15.0, history=20.0)
+    assert [point.bpm for point in view.points] == [None, 75.0]
+    assert [point.gsr for point in view.points] == [None, 200.0]
+    assert [point.steps for point in view.points] == [None, 1]
+    # The 90 bpm sample is still in the open block, so the screen holds
+    # the average of the finished 10 seconds.
+    assert view.bpm == 75.0
+    assert view.gsr == 200.0
     assert view.steps == 1
 
 
 def test_ten_second_gap_is_not_a_zero_reading():
     samples = [{"t": 1.0, "bpm": 60, "gsr": 5, "step": 0}]
-    view = ten_second_trends(samples, now=20.0, history=20.0)
+    view = ten_second_trends(samples, now=25.0, history=20.0)
     assert view.points[0].bpm == 60.0
     assert view.points[0].steps == 0
     assert view.points[1].bpm is None
     assert view.points[1].gsr is None
     assert view.points[1].steps is None
-    # The newest bar is empty, but the number keeps the recent median.
-    assert view.bpm == 60.0
+    # The newest finished block is empty, so the number is blank.
+    assert view.bpm is None
     assert view.steps is None
 
 
-def test_a_spike_does_not_swing_the_ten_second_reading():
+def test_an_open_window_does_not_change_the_finished_average():
     samples = [
         {"t": 1.0, "bpm": 60, "gsr": 200, "step": 0},
         {"t": 2.0, "bpm": 62, "gsr": 210, "step": 0},
         {"t": 3.0, "bpm": 61, "gsr": 205, "step": 0},
         {"t": 4.0, "bpm": 140, "gsr": 900, "step": 0},
+        {"t": 11.0, "bpm": 200, "gsr": 1, "step": 0},
     ]
-    view = ten_second_trends(samples, now=10.0, history=10.0)
-    assert view.bpm == pytest.approx(61.5)
-    assert view.gsr == pytest.approx(207.5)
+    view = ten_second_trends(samples, now=15.0, history=10.0)
+    assert view.bpm == pytest.approx((60 + 62 + 61 + 140) / 4)
+    assert view.gsr == pytest.approx((200 + 210 + 205 + 900) / 4)
 
 
 def test_small_changes_stay_small_on_the_graph():
     samples = [
-        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
-        {"t": 12.0, "bpm": 74, "gsr": 430, "step": 0},
+        {"t": 5.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 15.0, "bpm": 74, "gsr": 430, "step": 0},
     ]
     html = render_trend_graphs(ten_second_trends(samples, now=20.0, history=20.0))
     heart = html.split("GSR")[0]
@@ -217,3 +218,41 @@ def test_trend_graphs_show_bpm_gsr_and_steps_without_a_table():
     assert ">75<" in html
     assert ">450<" in html
     assert ">2<" in html
+
+
+def test_screen_holds_the_finished_10_second_average():
+    samples = [
+        {"t": 1.0, "bpm": 80, "gsr": 400, "step": 1, "ir": 120_000},
+        {"t": 6.0, "bpm": 60, "gsr": 200, "step": 1, "ir": 120_000},
+        {"t": 12.0, "bpm": 100, "gsr": 900, "step": 4, "ir": 120_000},
+    ]
+    held = ten_second_trends(samples, now=15.0, history=20.0)
+    assert held.bpm == 70.0
+    assert held.gsr == 300.0
+    assert held.steps == 2
+    still = ten_second_trends(samples, now=19.0, history=20.0)
+    assert still.bpm == 70.0
+    assert still.gsr == 300.0
+    assert still.steps == 2
+    rolled = ten_second_trends(samples, now=20.0, history=20.0)
+    assert rolled.bpm == 100.0
+    assert rolled.gsr == 900.0
+    assert rolled.steps == 4
+
+
+def test_off_skin_heart_rate_is_not_shown():
+    samples = [
+        {"t": 2.0, "bpm": 35, "gsr": 40, "step": 0, "ir": 2_000},
+        {"t": 7.0, "bpm": 35, "gsr": 41, "step": 0, "ir": 800},
+    ]
+    view = ten_second_trends(samples, now=10.0, history=10.0)
+    assert view.bpm is None
+    assert view.gsr == pytest.approx(40.5)
+    html = render_trend_graphs(view)
+    assert ">35<" not in html
+
+
+def test_heart_rate_just_above_the_firmware_floor_is_not_a_beat():
+    samples = [{"t": 8.0, "bpm": 35, "gsr": 10, "step": 0}]
+    view = ten_second_trends(samples, now=10.0, history=10.0)
+    assert view.bpm is None

@@ -32,6 +32,8 @@ class Activity:
     requires_confirmation: bool = False
     accessibility: str = ""
     active: bool = True
+    best_for: Tuple[str, ...] = ()
+    ranked: bool = False
 
     def suits_need(self, need: str) -> bool:
         """Return True if the activity is suitable for a student need."""
@@ -59,6 +61,7 @@ class Activity:
             "name": self.name,
             "category": self.category,
             "needs": list(self.needs),
+            "best_for": list(self.best_for),
             "default_duration_seconds": self.default_duration_seconds,
             "min_duration_seconds": self.min_duration_seconds,
             "max_duration_seconds": self.max_duration_seconds,
@@ -111,6 +114,7 @@ class ActivityCatalog:
                 f"expected one of {ACTIVITY_CATEGORIES}"
             )
         needs = tuple(dict.fromkeys(str(n) for n in row.get("needs", ())))
+        best_for = tuple(dict.fromkeys(str(n) for n in row.get("best_for", ())))
         default_duration = _int("default_duration_seconds")
         min_duration = _int("min_duration_seconds", default_duration)
         max_duration = _int("max_duration_seconds", default_duration)
@@ -124,6 +128,8 @@ class ActivityCatalog:
             name=str(row.get("name", row["id"])),
             category=category,
             needs=needs,
+            best_for=best_for,
+            ranked="best_for" in row,
             default_duration_seconds=default_duration,
             min_duration_seconds=min_duration,
             max_duration_seconds=max_duration,

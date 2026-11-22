@@ -42,6 +42,54 @@ def make_catalog():
     )
 
 
+def test_model2_does_not_override_a_student_with_no_feedback():
+    from app.advisor.history import OutcomeHistory
+
+    class PrefersBox:
+        def predict(self, feature_row):
+            if feature_row.get("activity__box_breathing") == 1.0:
+                return 0.99
+            return 0.01
+
+    engine = RecommendationEngine(model2=PrefersBox(), history=OutcomeHistory([]))
+    result = engine.recommend(
+        RecommendationRequest(
+            student_id="new",
+            need="relaxation",
+            available_time_seconds=180,
+            state="MEDIUM",
+            state_confidence=0.9,
+        )
+    )
+    assert result.recommended.activity_id == "slow_breathing"
+    assert result.method == RECOMMENDATION["engine_version"]
+
+
+def test_new_student_gets_a_concrete_first_activity():
+    """With no history, each feeling gets one specific desk activity, not a tie."""
+    engine = RecommendationEngine()
+    expected = {
+        "relaxation": "slow_breathing",
+        "focus": "box_breathing",
+        "restless": "seated_stretch",
+        "tiredness": "seated_energizer",
+        "break": "cyclic_sigh",
+    }
+    for need, activity_id in expected.items():
+        result = engine.recommend(
+            RecommendationRequest(
+                student_id="new",
+                need=need,
+                available_time_seconds=180,
+            )
+        )
+        assert result.recommended.activity_id == activity_id
+
+    ids = {activity.activity_id for activity in engine.catalog.list()}
+    for removed in ("quiet_pause", "body_scan", "hydration_reminder", "screen_break"):
+        assert removed not in ids
+
+
 def test_recommends_activity_for_selected_need():
     engine = RecommendationEngine(make_catalog())
     result = engine.recommend(

@@ -109,6 +109,11 @@ class OutcomeHistory:
         )
         return (max(0.0, min(1.0, shrunk)), n)
 
+    @property
+    def has_feedback(self) -> bool:
+        """True once this student has at least one scored session."""
+        return any(stats.n > 0 for stats in self._stats.values())
+
     def lookup(self, activity_id: str, *, state=None, need=None):
         """Adapter matching :data:`app.advisor.features.HistoryLookup`."""
         return self.score_for(activity_id, state=state, need=need)

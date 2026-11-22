@@ -54,12 +54,12 @@ def test_unknown_pattern_falls_back_to_default():
 
 
 def test_non_breathing_activity_uses_instruction_steps():
-    activity = _activity("body_scan")
-    plan = build_guided_plan(activity, duration_seconds=240)
+    activity = _activity("neck_shoulder_stretch")
+    plan = build_guided_plan(activity, duration_seconds=120)
     assert not plan.is_breathing
     assert plan.steps
     assert all(step.kind == INSTRUCTION for step in plan.steps)
-    assert plan.total_seconds == pytest.approx(240.0)
+    assert plan.total_seconds == pytest.approx(120.0)
     assert plan.cycles == 1
 
 
@@ -72,7 +72,8 @@ def test_default_duration_comes_from_activity():
 def test_pattern_helpers():
     assert pattern_for(_activity("box_breathing")) == "box"
     assert pattern_for(_activity("slow_breathing")) == "calm"
-    assert pattern_for(_activity("body_scan")) is None
+    assert pattern_for(_activity("neck_shoulder_stretch")) is None
+    assert pattern_for(_activity("cyclic_sigh")) == "sigh"
     assert "quick" in pattern_names()
     assert "2" in pattern_label("quick")
 

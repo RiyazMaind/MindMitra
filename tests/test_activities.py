@@ -85,6 +85,36 @@ def test_catalog_rejects_unknown_category():
         )
 
 
+def test_default_catalog_can_be_done_without_leaving_the_desk():
+    """The wrist device is on a USB cable, so every activity stays in one place."""
+    catalog = default_catalog()
+    ids = {activity.activity_id for activity in catalog.list()}
+    assert "gentle_yoga" not in ids
+    assert "short_walk" not in ids
+    for activity in catalog.list():
+        text = f"{activity.instructions} {activity.accessibility}".lower()
+        for phrase in ("floor pose", "standing", "walk", "step away"):
+            assert phrase not in text
+
+
+def test_school_desk_activities_are_available():
+    """Practices used with school students, all done from the chair."""
+    catalog = default_catalog()
+    expected = {
+        "five_finger_breathing": "relaxation",
+        "squeeze_and_release": "restless",
+        "notice_three_things": "break",
+        "worry_on_paper": "focus",
+    }
+    for activity_id, need in expected.items():
+        activity = catalog.get(activity_id)
+        assert activity is not None
+        assert activity.suits_need(need)
+        text = f"{activity.instructions} {activity.accessibility}".lower()
+        for phrase in ("floor pose", "standing", "walk", "step away"):
+            assert phrase not in text
+
+
 def test_needs_config_exposes_core_options():
     for need in ("relaxation", "focus", "restless", "tiredness", "break"):
         assert need in NEEDS

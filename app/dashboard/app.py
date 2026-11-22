@@ -1,9 +1,11 @@
 """MindMitra dashboard (Streamlit entry point).
 
-The top of the page is three live graphs, each built from 10-second
-blocks: heart rate (average of detected beats; a firmware 0 is left
-out), GSR (average raw ADC), and steps (count in that block).  There
-is no raw sample table.  Below the graphs, the guided session walks
+The top of the page is three live graphs. Samples are read in the
+background, and each number updates only when a 10-second average is
+finished: heart rate (beats on skin; a firmware 0 or an off-skin
+reading is left out), GSR (average raw ADC), and steps (count in that
+block).  There is no raw sample table.  Below the graphs, the guided
+session walks
 the student through a recommended activity.  See
 :mod:`app.dashboard.readouts` and :mod:`app.dashboard.guided_ui`.
 
@@ -181,6 +183,7 @@ class _LiveReader:
                     "t": now,
                     "bpm": reading.bpm,
                     "gsr": reading.gsr_adc,
+                    "ir": reading.ir,
                     "step": step if step > 0 else 0,
                 })
                 self._recent.append(now)
@@ -424,7 +427,7 @@ def _render_activity_banner(reader: _LiveReader) -> None:
         st.warning(
             f"Break reminder: you have been studying for "
             f"{format_duration(session)} without a confirmed activity "
-            "break. Stand up and move around for a minute - the session "
+            "break. Stay seated and stretch or rest your eyes for a minute - the session "
             "timer restarts once sustained activity is detected. "
             "(Reminder shown once per session interval.)"
         )
@@ -432,7 +435,7 @@ def _render_activity_banner(reader: _LiveReader) -> None:
         if session >= warn_seconds:
             st.warning(
                 f"Study session at {format_duration(session)} - please "
-                "take a short walk around; a minute is enough."
+                "take a short seated break; a minute is enough."
             )
         elif session >= warn_seconds * 0.8:
             st.info(
@@ -466,6 +469,7 @@ def main() -> None:
     render_guided_session(
         _open_guided_window,
         uses_device=source_choice == "serial",
+        live_snapshot=reader.snapshot,
     )
 
 

@@ -100,6 +100,17 @@ class Database:
         )
         self.conn.commit()
 
+    def list_student_ids(self) -> List[str]:
+        """Saved anonymous ids, in alphabetical order."""
+        rows = self.conn.execute(
+            """
+            SELECT student_id FROM students
+            WHERE student_id IS NOT NULL AND student_id != ''
+            ORDER BY student_id
+            """
+        ).fetchall()
+        return [row[0] for row in rows]
+
     def export_student_data_csv(self, student_id: str) -> str:
         """Export this student's data as CSV (sessions and responses)."""
         import csv

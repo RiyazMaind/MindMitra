@@ -19,7 +19,7 @@ Student Input → Pre-Activity Measurement → Activity Recommendation
 | **Student Input** | The student selects a need (relaxation, focus, feeling restless, tiredness, break) and how much time they have. |
 | **Pre-Activity Measurement** | A short physiological window is captured and its signal quality is checked. |
 | **Activity Recommendation** | An activity is recommended from a configurable catalogue using need, time, suitability, preferences, and history. |
-| **Guided Activity** | The student is guided through breathing, meditation, stretching, yoga, or a short break. |
+| **Guided Activity** | The student is guided through a short seated practice: breathing, a stretch, or an eye rest. |
 | **Post-Activity Measurement** | A comparable post-activity window is captured under the same quality rules. |
 | **Response Analysis** | Subjective feedback and physiological response are computed **and stored separately**. |
 | **Personalization** | The student's activity profile is updated from reliable outcomes (Phase B). |
@@ -156,8 +156,8 @@ a missing/non-finite value, stored as null, never zero).
 
 An **Activity** strip at the top of the page counts steps and measures how long
 the student has been still, both derived from the live accelerometer magnitude.
-After a configurable quiet period (30 minutes by default) it suggests standing
-up and taking a short walk. These are approximate engineering defaults, not a
+After a configurable quiet period (30 minutes by default) it suggests a short
+seated break. These are approximate engineering defaults, not a
 medical or sport tracker.
 
 The sidebar picks the live data source: the built-in **simulator** (demo scenes
