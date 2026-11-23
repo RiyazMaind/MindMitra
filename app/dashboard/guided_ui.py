@@ -26,6 +26,7 @@ a mental state from physiology.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sqlite3
@@ -65,7 +66,7 @@ _HELPED_OPTIONS = {
     "A little": None,
     "Not really": False,
 }
-_PLAYER_FALLBACK_HEIGHT = 560
+_PLAYER_FALLBACK_HEIGHT = 720
 
 
 def chosen_student_id(*, choice: str, selected: str, new_id: str) -> str:
@@ -725,14 +726,38 @@ def _render_player(html: str, *, height: int) -> None:
 
 # ── HTML player (self-contained timer + animation) ───────────────────
 
+_GUIDE_IMAGES = os.path.join(os.path.dirname(__file__), "guide_images")
+
+
+def _step_picture(figure_id: str) -> str:
+    """Base64 JPEG for one instruction, falling back to the activity poster."""
+    figure_id = figure_id or ""
+    names = [figure_id.replace(":", "_")]
+    if ":" in figure_id:
+        names.append(figure_id.split(":", 1)[0])
+    for name in names:
+        path = os.path.join(_GUIDE_IMAGES, f"{name}.jpg")
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                return base64.b64encode(handle.read()).decode("ascii")
+    return ""
+
+
 def _player_html(plan, countdown_seconds: int) -> str:
+    steps = [step.to_dict() for step in plan.steps]
+    figures = {}
+    for step in steps:
+        figure = step.get("figure") or ""
+        if figure and figure not in figures:
+            figures[figure] = _step_picture(figure)
     payload = {
         "name": plan.name,
         "is_breathing": plan.is_breathing,
         "cycles": plan.cycles,
         "total_seconds": plan.total_seconds,
         "countdown_seconds": countdown_seconds,
-        "steps": [step.to_dict() for step in plan.steps],
+        "steps": steps,
+        "figures": figures,
     }
     data = json.dumps(payload).replace("</", "<\\/")
     return _PLAYER_TEMPLATE.replace("__PLAN__", data)
@@ -747,7 +772,9 @@ _PLAYER_TEMPLATE = r"""
       border-radius:16px; padding:16px 16px 20px; text-align:center; box-sizing:border-box;
       font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .mm-guided .mmg-meta { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:#8b949e; }
-    .mm-guided .mmg-stage { height:212px; display:flex; align-items:center; justify-content:center; }
+    .mm-guided .mmg-stage { min-height:240px; display:flex; align-items:center; justify-content:center; gap:16px; flex-wrap:wrap; }
+    .mm-guided .mmg-figure { width:min(420px, 100%); flex:1 1 280px; }
+    .mm-guided .mmg-figure img { width:100%; height:auto; display:block; border-radius:12px; background:#f3eadf; }
     .mm-guided .mmg-ring { width:196px; height:196px; border-radius:50%; display:flex; align-items:center;
       justify-content:center; background:radial-gradient(circle, rgba(255,255,255,.06), rgba(255,255,255,0) 70%); }
     .mm-guided .mmg-circle { width:152px; height:152px; border-radius:50%; display:flex; align-items:center;
@@ -766,7 +793,7 @@ _PLAYER_TEMPLATE = r"""
     .mm-guided .mmg-start:disabled { opacity:.55; cursor:default; }
   </style>
   <div class="mmg-meta" id="mmg_meta"></div>
-  <div class="mmg-stage"><div class="mmg-ring"><div class="mmg-circle" id="mmg_circle"><div class="mmg-count" id="mmg_count">3</div></div></div></div>
+  <div class="mmg-stage"><div class="mmg-figure"><img id="mmg_photo" alt=""></div><div class="mmg-ring"><div class="mmg-circle" id="mmg_circle"><div class="mmg-count" id="mmg_count">3</div></div></div></div>
   <div class="mmg-label" id="mmg_label">Get ready</div>
   <div class="mmg-hint" id="mmg_hint">Press start when you are ready.</div>
   <div class="mmg-progress"><div class="mmg-bar" id="mmg_bar"></div></div>
@@ -780,6 +807,7 @@ _PLAYER_TEMPLATE = r"""
   var runTotal = steps.reduce(function (a, s) { return a + Number(s.seconds); }, 0);
   var totalAll = pre + runTotal;
 
+  var photo = document.getElementById('mmg_photo');
   var circle = document.getElementById('mmg_circle');
   var count = document.getElementById('mmg_count');
   var label = document.getElementById('mmg_label');
@@ -821,10 +849,19 @@ _PLAYER_TEMPLATE = r"""
     circle.style.background = color;
   }
 
+  function showFigure(id) {
+    if (!photo || !PLAN.figures) return;
+    var raw = PLAN.figures[id] || '';
+    if (!raw && steps.length) raw = PLAN.figures[steps[0].figure] || '';
+    if (!raw) return;
+    photo.src = 'data:image/jpeg;base64,' + raw;
+  }
+
   function setIdle() {
     label.classList.remove('mmg-small');
     label.textContent = 'Get ready';
-    hint.textContent = 'Press start when you are ready.';
+    hint.textContent = 'Press start when you are ready. The picture shows what to do.';
+    if (steps.length) showFigure(steps[0].figure);
     count.textContent = pre || 3;
     bar.style.width = '0%';
     circle.style.transition = 'transform .5s ease';
@@ -836,10 +873,12 @@ _PLAYER_TEMPLATE = r"""
     var s = steps[i];
     label.textContent = s.label;
     label.classList.toggle('mmg-small', s.kind === 'instruction');
-    if (s.kind === 'inhale') { hint.textContent = 'In through your nose'; setCircle(1.0, COLOR_IN, s.seconds); beep(523.25); }
-    else if (s.kind === 'exhale') { hint.textContent = 'Out slowly'; setCircle(0.55, COLOR_OUT, s.seconds); beep(392); }
-    else if (s.kind === 'hold') { hint.textContent = 'Hold gently'; circle.style.transition = 'none'; beep(440); }
-    else { hint.textContent = 'Follow the instruction'; setCircle(0.72, COLOR_TASK, s.seconds); beep(330); }
+    showFigure(s.figure);
+    if (photo) photo.alt = s.label;
+    if (s.kind === 'inhale') { hint.textContent = 'In through your nose. Follow the picture.'; setCircle(1.0, COLOR_IN, s.seconds); beep(523.25); }
+    else if (s.kind === 'exhale') { hint.textContent = 'Out slowly. Follow the picture.'; setCircle(0.55, COLOR_OUT, s.seconds); beep(392); }
+    else if (s.kind === 'hold') { hint.textContent = 'Hold gently. Follow the picture.'; circle.style.transition = 'none'; beep(440); }
+    else { hint.textContent = 'Do what the picture shows.'; setCircle(0.72, COLOR_TASK, s.seconds); beep(330); }
   }
 
   function finish() {
@@ -865,7 +904,7 @@ _PLAYER_TEMPLATE = r"""
         idx = -100;
         label.classList.remove('mmg-small');
         label.textContent = 'Get ready';
-        hint.textContent = 'Settle in and follow the circle.';
+        hint.textContent = 'Settle in and follow the picture.';
         setCircle(0.72, COLOR_OUT, pre || 1);
       }
       count.textContent = Math.max(1, Math.ceil(pre - el));

@@ -56,9 +56,15 @@ class GuideStep:
     kind: str
     label: str
     seconds: float
+    figure: str = ""
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "label": self.label, "seconds": self.seconds}
+        return {
+            "kind": self.kind,
+            "label": self.label,
+            "seconds": self.seconds,
+            "figure": self.figure,
+        }
 
 
 @dataclass(frozen=True)
@@ -125,6 +131,14 @@ def pattern_for(activity: Activity) -> Optional[str]:
     return GUIDED["default_pattern"]
 
 
+def _breathing_figure(kind: str, label: str) -> str:
+    if kind == INHALE and "sip" in label.lower():
+        return "sip"
+    if kind in (INHALE, EXHALE, HOLD):
+        return kind
+    return "ready"
+
+
 def _breathing_steps(pattern: str, duration_seconds: float) -> Tuple[GuideStep, ...]:
     phases = GUIDED["patterns"][pattern]["phases"]
     cycle_seconds = sum(float(p["seconds"]) for p in phases)
@@ -135,11 +149,14 @@ def _breathing_steps(pattern: str, duration_seconds: float) -> Tuple[GuideStep, 
     elapsed = 0.0
     while elapsed < duration_seconds:
         for phase in phases:
+            label = str(phase["label"])
+            kind = str(phase["kind"])
             steps.append(
                 GuideStep(
-                    kind=str(phase["kind"]),
-                    label=str(phase["label"]),
+                    kind=kind,
+                    label=label,
                     seconds=float(phase["seconds"]),
+                    figure=_breathing_figure(kind, label),
                 )
             )
             elapsed += float(phase["seconds"])
@@ -157,8 +174,13 @@ def _instruction_steps(
         sentences = [activity.name]
     share = duration_seconds / len(sentences)
     return tuple(
-        GuideStep(kind=INSTRUCTION, label=sentence, seconds=share)
-        for sentence in sentences
+        GuideStep(
+            kind=INSTRUCTION,
+            label=sentence,
+            seconds=share,
+            figure=f"{activity.activity_id}:{index}",
+        )
+        for index, sentence in enumerate(sentences)
     )
 
 

@@ -78,12 +78,40 @@ def test_pattern_helpers():
     assert "2" in pattern_label("quick")
 
 
+def test_every_step_has_a_picture_of_what_to_do():
+    for activity in default_catalog().list():
+        plan = build_guided_plan(activity, duration_seconds=60)
+        assert plan.steps
+        assert all(step.figure for step in plan.steps)
+        if activity.activity_id == "neck_shoulder_stretch":
+            assert [step.figure for step in plan.steps] == [
+                "neck_shoulder_stretch:0",
+                "neck_shoulder_stretch:1",
+                "neck_shoulder_stretch:2",
+            ]
+        if activity.activity_id == "cyclic_sigh":
+            assert plan.steps[0].figure == "inhale"
+            assert plan.steps[1].figure == "sip"
+            assert plan.steps[2].figure == "exhale"
+
+
+def test_each_picture_is_a_drawing_of_the_step():
+    from app.dashboard.guide_figures import figure_svg
+
+    for activity in default_catalog().list():
+        for step in build_guided_plan(activity, duration_seconds=60).steps:
+            drawing = figure_svg(step.figure)
+            assert drawing.startswith("<svg")
+            assert "aria-label" in drawing
+            assert "Sit tall and wait" not in drawing
+
+
 def test_plan_to_dict_round_trip_fields():
     data = build_guided_plan(_activity("box_breathing"), duration_seconds=60).to_dict()
     assert data["is_breathing"] is True
     assert data["activity_id"] == "box_breathing"
     assert isinstance(data["steps"], list)
-    assert set(data["steps"][0]) == {"kind", "label", "seconds"}
+    assert set(data["steps"][0]) == {"kind", "label", "seconds", "figure"}
 
 
 def test_guide_module_is_ui_free():

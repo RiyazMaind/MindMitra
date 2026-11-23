@@ -1,6 +1,7 @@
 """Choosing a saved anonymous id, or typing a new one."""
 
-from app.dashboard.guided_ui import chosen_student_id
+from app.activities import build_guided_plan, default_catalog
+from app.dashboard.guided_ui import _player_html, chosen_student_id
 from app.database import Database
 
 
@@ -21,3 +22,28 @@ def test_adding_a_new_student_uses_the_typed_id():
 
 def test_a_blank_new_student_stays_blank():
     assert chosen_student_id(choice="new", selected="anu", new_id="   ") == ""
+
+
+def test_the_picture_changes_when_the_instruction_changes():
+    import base64
+    from pathlib import Path
+
+    pictures = Path(__file__).resolve().parents[1] / "app" / "dashboard" / "guide_images"
+    activity = default_catalog().get("five_finger_breathing")
+    plan = build_guided_plan(activity, duration_seconds=60)
+    encoded = []
+    for step in plan.steps:
+        path = pictures / f"{step.figure.replace(':', '_')}.jpg"
+        assert path.is_file(), step.figure
+        encoded.append(base64.b64encode(path.read_bytes()).decode("ascii"))
+    assert len(set(encoded)) == len(encoded)
+    html = _player_html(plan, 3)
+    for blob in encoded:
+        assert blob in html
+    breathing = build_guided_plan(default_catalog().get("box_breathing"), duration_seconds=16)
+    breath_files = {
+        step.figure: (pictures / f"{step.figure}.jpg").read_bytes()
+        for step in breathing.steps
+    }
+    assert set(breath_files) == {"inhale", "hold", "exhale"}
+    assert len(set(breath_files.values())) == 3
