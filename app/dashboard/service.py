@@ -89,6 +89,7 @@ class StartedSession:
     recommendation_id: Optional[int] = None
     pre_capture: Optional[CaptureResult] = None
     source_label: str = ""
+    recorded: bool = True
 
     @property
     def activity_id(self) -> str:
@@ -108,7 +109,7 @@ class CompletedSession:
     post_scenario: str
     post_window: WindowFeatures
     analysis: ResponseAnalysis
-    response_id: int
+    response_id: Optional[int] = None
     personalization_score: Optional[float] = None
     post_capture: Optional[CaptureResult] = None
 
@@ -234,6 +235,7 @@ class DashboardService:
         sampling_rate_hz: int = DEFAULT_SAMPLING_RATE_HZ,
         seed: Optional[int] = None,
         consent_required: bool = False,
+        record: bool = True,
     ) -> StartedSession:
         """Capture a pre-activity window and make a recommendation.
 
@@ -244,7 +246,16 @@ class DashboardService:
         consent status ``granted`` on a pseudonymous id, and ``source``
         must be a device capture. The simulator is refused before any
         window is read, and nothing is logged.
+
+        ``record=False`` is a simulator demo: the activity is chosen and
+        nothing is written (no student, session, consent, or window).
         """
+        if not record and consent_required:
+            raise ValueError(
+                "A demo session is not a consented pilot session and is not stored."
+            )
+        if not record and source is not None and not isinstance(source, SimulatorCapture):
+            raise ValueError("A demo session does not read the wrist device.")
         if consent_required:
             student_id = student_id.strip()
             if (
@@ -255,7 +266,8 @@ class DashboardService:
                 raise ConsentRequired(student_id)
             if source is None or isinstance(source, SimulatorCapture):
                 raise PilotSourceError(student_id)
-        self.db.seed_activities(self.catalog)
+        if record:
+            self.db.seed_activities(self.catalog)
         session_id = new_session_id("session")
         ctx = dict(context or {})
 
@@ -296,26 +308,28 @@ class DashboardService:
             )
         )
 
-        self.db.create_session(
-            session_id,
-            student_id=student_id,
-            need=need,
-            available_time_seconds=available_time_seconds,
-            context=ctx,
-            quality_status=quality_status,
-            recommendation_method=recommendation.method,
-            device=pre_capture.device or DEFAULT_DEVICE,
-            state_label=prediction.label if prediction else None,
-            state_confidence=prediction.confidence if prediction else None,
-        )
-        recommendation_id = self._log_recommendation(
-            session_id=session_id,
-            student_id=student_id,
-            need=need,
-            available_time_seconds=available_time_seconds,
-            quality_status=quality_status,
-            recommendation=recommendation,
-        )
+        recommendation_id = None
+        if record:
+            self.db.create_session(
+                session_id,
+                student_id=student_id,
+                need=need,
+                available_time_seconds=available_time_seconds,
+                context=ctx,
+                quality_status=quality_status,
+                recommendation_method=recommendation.method,
+                device=pre_capture.device or DEFAULT_DEVICE,
+                state_label=prediction.label if prediction else None,
+                state_confidence=prediction.confidence if prediction else None,
+            )
+            recommendation_id = self._log_recommendation(
+                session_id=session_id,
+                student_id=student_id,
+                need=need,
+                available_time_seconds=available_time_seconds,
+                quality_status=quality_status,
+                recommendation=recommendation,
+            )
 
         activity = (
             self.catalog.get(recommendation.recommended.activity_id)
@@ -336,6 +350,7 @@ class DashboardService:
             recommendation_id=recommendation_id,
             pre_capture=pre_capture,
             source_label=capture_source.label,
+            recorded=record,
         )
 
     def finish_session(
@@ -351,7 +366,11 @@ class DashboardService:
         sampling_rate_hz: int = DEFAULT_SAMPLING_RATE_HZ,
         seed: Optional[int] = None,
     ) -> CompletedSession:
-        """Capture the post window, analyze it, and persist the session."""
+        """Capture the post window and analyze it.
+
+        A demo start (``recorded`` false) is analyzed in memory and is
+        not written.
+        """
         capture_source = source or SimulatorCapture(
             post_scenario, sampling_rate_hz=sampling_rate_hz, seed=seed
         )
@@ -360,15 +379,6 @@ class DashboardService:
             session_id=started.session_id,
             window_seconds=window_seconds,
             baseline_adc=started.baseline_adc,
-        )
-
-        self.db.log_feature_window(
-            session_id=started.session_id, phase="pre",
-            window_features=started.pre_window,
-        )
-        self.db.log_feature_window(
-            session_id=started.session_id, phase="post",
-            window_features=post_window,
         )
 
         if duration_seconds is None:
@@ -383,6 +393,23 @@ class DashboardService:
             feedback=feedback or SubjectiveFeedback(),
             completed=completed,
             duration_seconds=duration_seconds,
+        )
+        if not started.recorded:
+            return CompletedSession(
+                started=started,
+                post_scenario=post_scenario,
+                post_window=post_window,
+                analysis=analysis,
+                response_id=None,
+                post_capture=post_capture,
+            )
+        self.db.log_feature_window(
+            session_id=started.session_id, phase="pre",
+            window_features=started.pre_window,
+        )
+        self.db.log_feature_window(
+            session_id=started.session_id, phase="post",
+            window_features=post_window,
         )
         response_id = self.db.log_response(
             analysis,

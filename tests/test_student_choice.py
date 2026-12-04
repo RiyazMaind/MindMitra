@@ -1,7 +1,7 @@
 """Choosing a saved anonymous id, or typing a new one."""
 
 from app.activities import build_guided_plan, default_catalog
-from app.dashboard.guided_ui import _player_html, chosen_student_id
+from app.dashboard.guided_ui import _player_html, chosen_student_id, guided_start_mode
 from app.database import Database
 
 
@@ -22,6 +22,16 @@ def test_adding_a_new_student_uses_the_typed_id():
 
 def test_a_blank_new_student_stays_blank():
     assert chosen_student_id(choice="new", selected="anu", new_id="   ") == ""
+
+
+def test_simulator_practice_stays_a_demo_even_when_the_pilot_box_is_checked():
+    assert guided_start_mode(uses_device=False, agreed=True) == "demo"
+    assert guided_start_mode(uses_device=False, agreed=False) == "demo"
+
+
+def test_a_wrist_device_still_records_a_pilot_only_when_consent_is_checked():
+    assert guided_start_mode(uses_device=True, agreed=True) == "pilot"
+    assert guided_start_mode(uses_device=True, agreed=False) == "device"
 
 
 def test_the_picture_changes_when_the_instruction_changes():

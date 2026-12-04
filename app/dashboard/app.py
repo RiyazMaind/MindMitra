@@ -447,13 +447,19 @@ def _render_activity_banner(reader: _LiveReader) -> None:
 def main() -> None:
     st.set_page_config(page_title=f"{PROJECT_NAME} v{VERSION}", layout="wide")
     st.title(f"{PROJECT_NAME} v{VERSION}")
-    st.caption(
-        "A wellbeing-support prototype, not a medical device. You say how you "
-        "feel; MindMitra suggests and guides an activity, then records your own "
-        "report alongside (never instead of) the sensor readings."
-    )
-
     source_choice = _choose_source()
+    if source_choice == "serial":
+        st.caption(
+            "A wellbeing-support prototype, not a medical device. You say how you "
+            "feel; MindMitra suggests and guides an activity, then records your own "
+            "report alongside (never instead of) the sensor readings."
+        )
+    else:
+        st.caption(
+            "Simulator demo. You can try an activity without a wrist sensor. "
+            "Nothing from this practice is saved."
+        )
+
     reader = _reader_for(source_choice)
 
     _render_activity_banner(reader)

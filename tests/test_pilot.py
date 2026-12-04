@@ -148,6 +148,46 @@ def test_pilot_start_refuses_simulator_windows(service, db):
     assert db.session_count() == 0
 
 
+def _stored_rows(db) -> int:
+    total = 0
+    for table in (
+        "students",
+        "sessions",
+        "recommendations",
+        "feature_windows",
+        "activity_responses",
+        "personalization_updates",
+        "sensor_recordings",
+    ):
+        total += int(db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+    return total
+
+
+def test_simulator_demo_recommends_an_activity_and_stores_nothing(service, db):
+    started = service.start_session(
+        student_id="demo-1",
+        need="relaxation",
+        available_time_seconds=180,
+        record=False,
+        seed=1,
+    )
+    assert started.activity is not None
+    assert started.recorded is False
+    assert db.consent_status("demo-1") is None
+    assert _stored_rows(db) == 0
+
+    completed = service.finish_session(
+        started,
+        feedback=SubjectiveFeedback(helped=True, rating=0.8),
+        completed=True,
+        seed=1,
+    )
+    assert completed.analysis.subjective.helped is True
+    assert completed.response_id is None
+    assert db.consent_status("demo-1") is None
+    assert _stored_rows(db) == 0
+
+
 def test_set_consent_rejects_an_unknown_status(db):
     with pytest.raises(ValueError):
         db.set_consent("p-1", "yes")

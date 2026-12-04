@@ -76,7 +76,37 @@ def chosen_student_id(*, choice: str, selected: str, new_id: str) -> str:
     return (selected or "").strip()
 
 
+def guided_start_mode(*, uses_device: bool, agreed: bool) -> str:
+    """How Start is stored.
+
+    A simulator run is always a ``demo``: the activity plays and nothing
+    is written, even if the pilot box is checked. A wrist-device run is a
+    ``pilot`` session only when that box is checked, and a ``device``
+    session otherwise.
+    """
+    if not uses_device:
+        return "demo"
+    if agreed:
+        return "pilot"
+    return "device"
+
+
 # ── service / database (shared for the life of the server process) ───
+
+def _dashboard_service_class():
+    """The DashboardService defined in the current ``service.py``.
+
+    Streamlit keeps the first import of that module for the life of the
+    process. Reloading it here is what lets a demo start pass ``record``
+    after the file has changed.
+    """
+    import importlib
+
+    from app.dashboard import service as service_module
+
+    importlib.reload(service_module)
+    return service_module.DashboardService
+
 
 @st.cache_resource(show_spinner=False)
 def _service() -> DashboardService:
@@ -95,10 +125,11 @@ def _service() -> DashboardService:
     conn.execute("PRAGMA foreign_keys = ON")
     migrate(conn)
     db = Database(str(db_path), conn=conn)
+    service_cls = _dashboard_service_class()
     try:
-        return DashboardService.with_advisor(db)
+        return service_cls.with_advisor(db)
     except Exception:
-        return DashboardService(db)
+        return service_cls(db)
 
 
 # ── session-state helpers ────────────────────────────────────────────
@@ -113,6 +144,7 @@ _DEFAULTS = {
     "guide_result": None,
     "guide_student": "student",
     "guide_device": False,
+    "guide_demo": False,
     "guide_before_samples": None,
     "guide_after_samples": None,
 }
@@ -259,23 +291,28 @@ def _render_select(
     agreed = st.checkbox(
         "I agree to take part in the consented pilot",
         help=(
-            "Records consent as granted for this pseudonymous id. "
-            "A pilot session reads the wrist device."
+            "On the simulator this box does not save anything. "
+            "A pilot session needs Serial (ESP32) and reads the wrist device."
+            if not uses_device
+            else (
+                "Records consent as granted for this pseudonymous id. "
+                "A pilot session reads the wrist device."
+            )
         ),
     )
-    if agreed and uses_device:
+    start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
+    if start_mode == "demo":
+        st.caption(
+            "Simulator demo. You can try the activity without a wrist sensor. "
+            "Nothing is saved: no consent, no session, and no readings."
+        )
+    elif start_mode == "pilot":
         st.caption(
             "Consent applies to the id above. This session reads the wrist "
             "device. The live view pauses while each sensor window is "
             "captured, then resumes. A session stores the need you pick, the "
             "activity, whether you finish, your own feedback, and the sensor "
             "window, kept separate from that feedback."
-        )
-    elif agreed:
-        st.caption(
-            "Consent applies to the id above. The sidebar source is the "
-            "simulator, so a consented start is refused and nothing is "
-            "logged. Choose Serial (ESP32) to read the wrist device."
         )
     with st.expander("Leave the pilot"):
         st.caption(
@@ -310,7 +347,8 @@ def _render_select(
         if not student_id:
             st.warning("Select a saved id, or add a new student.")
             return
-        if agreed and student_id == "student":
+        start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
+        if start_mode == "pilot" and student_id == "student":
             st.warning(
                 "Choose a pseudonymous id for the pilot. "
                 "The shared placeholder is refused."
@@ -318,13 +356,13 @@ def _render_select(
             return
         spinner = (
             "Reading the wrist device..."
-            if uses_device
-            else "Checking in and choosing an activity..."
+            if start_mode != "demo"
+            else "Choosing an activity..."
         )
         with st.spinner(spinner):
             try:
                 with _window(open_window) as source:
-                    if agreed:
+                    if start_mode == "pilot":
                         service.db.set_consent(student_id, "granted")
                         started = service.start_session(
                             student_id=student_id,
@@ -335,6 +373,18 @@ def _render_select(
                             pre_scenario="normal",
                             seed=42,
                             consent_required=True,
+                            source=source,
+                        )
+                    elif start_mode == "demo":
+                        started = service.start_session(
+                            student_id=student_id,
+                            need=need,
+                            available_time_seconds=minutes * 60,
+                            preferences=preferences,
+                            context={"feeling": feeling},
+                            pre_scenario="normal",
+                            seed=42,
+                            record=False,
                             source=source,
                         )
                     else:
@@ -366,6 +416,7 @@ def _render_select(
         ss["guide_before_samples"] = before_samples
         ss["guide_after_samples"] = None
         ss["guide_device"] = source is not None
+        ss["guide_demo"] = start_mode == "demo"
         ss["guide_started"] = started
         ss["guide_pattern"] = None
         ss["guide_plan"] = build_guided_plan(
@@ -391,6 +442,8 @@ def _render_active(service: DashboardService, open_window, live_snapshot=None) -
         return
 
     st.markdown(f"### {activity.name}")
+    if ss.get("guide_demo"):
+        st.caption("Demo only. This practice is not saved.")
     st.caption(started.recommendation.reason)
     if activity.instructions:
         st.info(activity.instructions)
@@ -468,7 +521,10 @@ def _render_feedback(service: DashboardService, open_window) -> None:
     rating = st.slider("How do you feel now? (0 = low, 10 = good)", 0, 10, 6)
     notes = st.text_area("Anything you noticed (optional)")
 
-    if st.button("Finish and log session", type="primary"):
+    finish_label = (
+        "Finish demo" if ss.get("guide_demo") else "Finish and log session"
+    )
+    if st.button(finish_label, type="primary"):
         feedback = SubjectiveFeedback(
             helped=_HELPED_OPTIONS[helped_label],
             rating=rating / 10.0,
@@ -492,7 +548,10 @@ def _render_summary() -> None:
     service = _service()
     result = ss.get("guide_result")
 
-    st.success("Session logged.")
+    if ss.get("guide_demo"):
+        st.success("Demo finished. Nothing was saved.")
+    else:
+        st.success("Session logged.")
     if result is not None:
         _render_insight(service, result)
     student_id = ss.get("guide_student") or ""

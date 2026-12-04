@@ -49,7 +49,7 @@ Allowed values, enforced by `Database.set_consent`:
 
 `DashboardService.start_session(..., consent_required=True)` logs a session only when the id is already `granted` and the capture source is a device capture. It refuses the shared placeholder id. It refuses the simulator **before** reading a window, and it writes no session row in that case.
 
-The guided screen can record `granted` from the consent checkbox. When the sidebar source is **Serial (ESP32)**, a consented start pauses the live reader and reads the wrist device for the pre window, then again for the post window, and the live view resumes afterward. A simulator sidebar choice is still refused for a consented start, and nothing is logged. A dry run of that serial path on the physical board is still required before the first participant.
+The guided screen can record `granted` from the consent checkbox. When the sidebar source is **Serial (ESP32)**, a consented start pauses the live reader and reads the wrist device for the pre window, then again for the post window, and the live view resumes afterward. A simulator sidebar choice is a demo: the activity runs without a wrist sensor, and nothing is logged (no consent, no session, no window), even if the consent box is checked. A dry run of the serial path on the physical board is still required before the first participant.
 
 ## Withdrawal and erasure
 
@@ -109,7 +109,7 @@ Run this weekly while collection is open and keep the text with the date. The nu
 ## Before the first participant
 
 - [ ] Approval reference written down outside the database.
-- [x] The guided session's pilot start reads the wrist device when the sidebar source is Serial (ESP32). The live reader releases the port for each window and takes it back afterward. A simulator choice is still refused. *(Software path, 2026-11-02. Dry-run this once on the physical board before enrolling anyone.)*
+- [x] The guided session's pilot start reads the wrist device when the sidebar source is Serial (ESP32). The live reader releases the port for each window and takes it back afterward. A simulator choice is a demo and stores nothing. *(Software path, 2026-11-02. Dry-run this once on the physical board before enrolling anyone.)*
 - [ ] A trial id can export, withdraw, and erase, and `python -m app.pilot` shows the expected counts on a scratch database.
 - [ ] The person running the session has read [SAFETY_PRIVACY.md](SAFETY_PRIVACY.md), including hardware disconnection and electrode-skin guidance.
 
