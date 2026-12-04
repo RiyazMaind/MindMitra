@@ -35,6 +35,16 @@ def _bool_to_int(value: Optional[bool]) -> Optional[int]:
     return None if value is None else (1 if value else 0)
 
 
+def _json_object(raw) -> dict:
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
 class Database:
     """Thin, explicit repository over the MindMitra SQLite schema."""
 
@@ -611,6 +621,59 @@ class Database:
             )
             for row in rows
         ]
+
+    def student_session_history(self, student_id: str) -> List[dict]:
+        """Past sessions for one student, newest first.
+
+        Each row carries the feeling the student picked when it was
+        saved, the need, whether they said the activity helped, and the
+        heart-rate and GSR levels from the pre and post windows.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT r.activity_id, r.need, r.subjective_helped, r.created_at,
+                   s.started_at, s.context_json,
+                   pre.features_json AS pre_json,
+                   post.features_json AS post_json
+            FROM activity_responses AS r
+            LEFT JOIN sessions AS s ON s.session_id = r.session_id
+            LEFT JOIN feature_windows AS pre
+                ON pre.feature_window_id = (
+                    SELECT feature_window_id FROM feature_windows
+                    WHERE session_id = r.session_id AND phase = 'pre'
+                    ORDER BY feature_window_id DESC LIMIT 1
+                )
+            LEFT JOIN feature_windows AS post
+                ON post.feature_window_id = (
+                    SELECT feature_window_id FROM feature_windows
+                    WHERE session_id = r.session_id AND phase = 'post'
+                    ORDER BY feature_window_id DESC LIMIT 1
+                )
+            WHERE r.student_id = ?
+            ORDER BY r.response_id DESC
+            """,
+            (student_id,),
+        ).fetchall()
+        history = []
+        for row in rows:
+            pre = _json_object(row["pre_json"])
+            post = _json_object(row["post_json"])
+            context = _json_object(row["context_json"])
+            history.append(
+                {
+                    "activity_id": row["activity_id"],
+                    "need": row["need"],
+                    "feeling": context.get("feeling"),
+                    "subjective_helped": row["subjective_helped"],
+                    "started_at": row["started_at"],
+                    "created_at": row["created_at"],
+                    "heart_before": pre.get("hr_median_bpm"),
+                    "heart_after": post.get("hr_median_bpm"),
+                    "gsr_before": pre.get("gsr_median_adc"),
+                    "gsr_after": post.get("gsr_median_adc"),
+                }
+            )
+        return history
 
     def recent_responses(self, student_id: str, *, limit: int = 20) -> List[sqlite3.Row]:
         return self.conn.execute(

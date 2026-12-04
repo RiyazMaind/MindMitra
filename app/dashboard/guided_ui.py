@@ -154,6 +154,8 @@ def render_guided_session(
         _render_active(service, open_window, live_snapshot=live_snapshot)
     elif stage == "feedback":
         _render_feedback(service, open_window)
+    elif stage == "history":
+        _render_history(service)
     else:
         _render_summary()
 
@@ -286,6 +288,11 @@ def _render_select(
         if erase_col.button("Erase this id"):
             _forget_id(service, student, erase=True)
 
+    if student.strip() and st.button("Past sessions", key="open_history_select"):
+        st.session_state["guide_report_student"] = student.strip()
+        st.session_state["guide_stage"] = "history"
+        st.rerun()
+
     candidates = service.activities_for(need, available_time_seconds=minutes * 60)
     choice_labels = {"auto": "Let MindMitra choose for me"}
     for activity in candidates:
@@ -324,6 +331,7 @@ def _render_select(
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
+                            context={"feeling": feeling},
                             pre_scenario="normal",
                             seed=42,
                             consent_required=True,
@@ -335,6 +343,7 @@ def _render_select(
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
+                            context={"feeling": feeling},
                             pre_scenario="normal",
                             seed=42,
                             source=source,
@@ -486,6 +495,11 @@ def _render_summary() -> None:
     st.success("Session logged.")
     if result is not None:
         _render_insight(service, result)
+    student_id = ss.get("guide_student") or ""
+    if student_id and st.button("Past sessions", key="open_history_summary"):
+        st.session_state["guide_report_student"] = student_id
+        st.session_state["guide_stage"] = "history"
+        st.rerun()
     st.divider()
     st.subheader("Your data")
     student_id = ss.get("guide_student") or "student"
@@ -523,6 +537,25 @@ def _render_summary() -> None:
     if st.button("Start another session", type="primary"):
         _reset()
         st.rerun()
+
+
+def _render_history(service: DashboardService) -> None:
+    """A separate screen of past-session cards for the chosen student."""
+    student_id = (st.session_state.get("guide_report_student") or "").strip()
+    if st.button("Back", key="history_back"):
+        st.session_state["guide_stage"] = "select"
+        st.rerun()
+    if not student_id:
+        st.info("Choose a saved student id first.")
+        return
+    try:
+        report = service.student_report(student_id)
+    except Exception as exc:
+        st.warning(f"Report unavailable: {exc}")
+        return
+    from app.dashboard.history_report import history_screen_html
+
+    _render_player(history_screen_html(student_id, report), height=640)
 
 
 def _window_level(window, group: str, field: str):

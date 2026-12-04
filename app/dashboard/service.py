@@ -178,6 +178,20 @@ class DashboardService:
     def history(self, student_id: str, *, limit: int = 20) -> List[Any]:
         return self.db.recent_responses(student_id, limit=limit)
 
+    def student_report(self, student_id: str):
+        """Past sessions for this id: feeling, activity, and reading change."""
+        from app.dashboard.history_report import build_student_report
+
+        rows = self.db.student_session_history(student_id)
+        names = {}
+        for row in rows:
+            activity_id = row.get("activity_id") or ""
+            if activity_id in names:
+                continue
+            match = self.catalog.get(activity_id)
+            names[activity_id] = match.name if match is not None else activity_id
+        return build_student_report(rows, activity_names=names)
+
     def profile_score(self, student_id: str, activity_id: str, need: str):
         profile = self.db.load_profile(student_id)
         return profile.personalized_score(activity_id, need)
