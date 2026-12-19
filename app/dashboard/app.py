@@ -1,10 +1,12 @@
 """MindMitra dashboard (Streamlit entry point).
 
-The top of the page is three live graphs. Samples are read in the
-background, and each number updates only when a 10-second average is
-finished: heart rate (beats on skin; a firmware 0 or an off-skin
-reading is left out), GSR (average raw ADC), and steps (count in that
-block).  There is no raw sample table.  Below the graphs, the guided
+The top of the page is three cards. Heart rate and skin response each
+have a button: click Heart rate and wait 20 seconds, or click Skin
+response and wait 10 seconds, then the card shows that window's average. During an activity those two cards keep the last finished
+measure while the samples are collected for the after-session comparison. There are
+no graphs. The third card shows steps walked and how long the student
+has been sitting at the same place.
+There is no raw sample table.  Below the cards, the guided
 session walks
 the student through a recommended activity.  See
 :mod:`app.dashboard.readouts` and :mod:`app.dashboard.guided_ui`.
@@ -59,11 +61,27 @@ if _cached_app is not None and not hasattr(_cached_app, "__path__"):
 
 import streamlit as st
 
-from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE, VERSION
+from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE
 from app.dashboard.activity_tracker import ActivityTracker, format_duration
 from app.dashboard.guided_capture import guided_device_window
 from app.dashboard.guided_ui import render_guided_session
-from app.dashboard.readouts import render_trend_graphs, ten_second_trends
+from app.dashboard.readouts import (
+    TenSecondTrends,
+    finish_click_measure,
+    heart_contact_state,
+    held_activity_measure,
+    held_heart_measure,
+    held_skin_measure,
+    live_rolling_average,
+    skin_contact_state,
+    _HEART_SECONDS,
+    _SKIN_SECONDS,
+    live_sitting_seconds,
+    live_step_count,
+    render_trend_graphs,
+)
+from app.dashboard.status import friendly_link_error
+from app.dashboard.theme import PAGE_CSS
 from app.processing.movement import DataStatus
 from app.sensors.parser import ParseStatus, parse_line
 from app.sensors.sources import BLE_DEVICE_NAME, BleSource, SerialSource, SimulatedSource
@@ -392,7 +410,11 @@ def _sidebar_source_index(active_kind: str | None) -> int:
         return 2
     if active_kind == "simulated":
         return 0
-    return 1 if SENSOR_SOURCE == "esp32" else 0
+    if SENSOR_SOURCE == "ble":
+        return 1
+    if SENSOR_SOURCE in ("esp32", "serial"):
+        return 2
+    return 0
 
 
 def _current_snapshot() -> dict:
@@ -402,7 +424,7 @@ def _current_snapshot() -> dict:
 
 def _choose_source() -> str:
     """Sidebar controls for the live data source (simulator or real serial)."""
-    st.sidebar.header("Live data")
+    st.sidebar.header("Connection")
     labels = ["Simulator (demo)", "Wireless (BLE)", "Serial (ESP32)"]
     choice = st.sidebar.radio(
         "Source",
@@ -455,6 +477,56 @@ def _reader_for(choice: str) -> _LiveReader:
     )
 
 
+def _hold_activity_measure(prefix: str, trace, now: float, field: str, window: float) -> None:
+    """Keep the last finished measure on screen while an activity runs.
+
+    If that card has no measure yet, the first usable window is kept.
+    Later live averages stay off the card.
+    """
+    previous = st.session_state.get(f"{prefix}_{field}")
+    if field == "gsr":
+        previous = held_skin_measure(previous, trace, now)
+        if previous is None:
+            st.session_state[f"{prefix}_{field}"] = None
+            st.session_state[f"{prefix}_ready"] = False
+    if field == "bpm":
+        previous = held_heart_measure(previous, trace, now)
+        if previous is None:
+            st.session_state[f"{prefix}_{field}"] = None
+            st.session_state[f"{prefix}_ready"] = False
+    current = None
+    if previous is None:
+        rolled = live_rolling_average(trace, now, window=window)
+        current = getattr(rolled, field)
+    value = held_activity_measure(previous, current)
+    if value is None:
+        return
+    st.session_state[f"{prefix}_{field}"] = value
+    st.session_state[f"{prefix}_ready"] = True
+
+
+def _finish_reading(prefix: str, trace, now: float, field: str, window: float):
+    """Keep a click waiting until the reading window has passed, then store the average."""
+    started = st.session_state.get(f"{prefix}_started")
+    if started is None:
+        return None
+    previous = st.session_state.get(f"{prefix}_{field}")
+    value, waiting = finish_click_measure(
+        trace,
+        float(started),
+        now,
+        window,
+        field,
+        previous=previous,
+    )
+    if waiting is not None:
+        return waiting
+    st.session_state[f"{prefix}_{field}"] = value
+    st.session_state[f"{prefix}_ready"] = value is not None
+    st.session_state[f"{prefix}_started"] = None
+    return None
+
+
 def _show_html(html: str) -> None:
     """Mount dashboard HTML inline, or in an iframe on older Streamlit."""
     render = getattr(st, "html", None)
@@ -469,12 +541,13 @@ def _show_html(html: str) -> None:
 
 @st.fragment(run_every=_REFRESH_SECONDS)
 def _render_activity_banner() -> None:
-    """10-second heart-rate, GSR, and step graphs, plus the walk nudge.
+    """Button-started heart rate and GSR, live steps and sitting time.
 
-    A fragment so the graphs keep ticking while the page sits idle.
-    The reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
-    The pool can replace the reader when another tab changes source, so
-    this always reads the current reader rather than one captured earlier.
+    Heart rate waits 20 seconds, skin response waits 10 seconds, then
+    each card shows that window's average. Steps and sitting time keep updating. The reminder fires
+    once per sitting interval (docs/MOVEMENT_SESSION.md). The pool can
+    replace the reader when another tab changes source, so this always
+    reads the current reader rather than one captured earlier.
     """
     reader = _pool(_PORT, _BAUD).current()
     if reader is None:
@@ -485,10 +558,70 @@ def _render_activity_banner() -> None:
     age = snap["last_line_ago"]
 
     if snap["error"] and age is None:
-        st.error(snap["error"])
+        st.error(friendly_link_error(snap["error"]))
 
-    trends = ten_second_trends(snap.get("trace") or [], time.monotonic())
-    _show_html(render_trend_graphs(trends))
+    now = time.monotonic()
+    trace = snap.get("trace") or []
+    skin_contact = skin_contact_state(trace, now)
+    heart_contact = heart_contact_state(trace, now)
+    held_skin = held_skin_measure(st.session_state.get("skin_gsr"), trace, now)
+    if held_skin is None and st.session_state.get("skin_gsr") is not None:
+        st.session_state["skin_gsr"] = None
+        st.session_state["skin_ready"] = False
+    held_heart = held_heart_measure(st.session_state.get("hr_bpm"), trace, now)
+    if held_heart is None and st.session_state.get("hr_bpm") is not None:
+        st.session_state["hr_bpm"] = None
+        st.session_state["hr_ready"] = False
+    monitoring = st.session_state.get("guide_stage") == "active"
+    if monitoring:
+        _hold_activity_measure("hr", trace, now, "bpm", _HEART_SECONDS)
+        _hold_activity_measure("skin", trace, now, "gsr", _SKIN_SECONDS)
+        heart_waiting = None
+        skin_waiting = None
+        trends = None
+        if st.session_state.get("hr_ready") or st.session_state.get("skin_ready"):
+            trends = TenSecondTrends(
+                bpm=st.session_state.get("hr_bpm") if st.session_state.get("hr_ready") else None,
+                gsr=st.session_state.get("skin_gsr") if st.session_state.get("skin_ready") else None,
+                steps=None,
+                points=(),
+            )
+        heart_ready = bool(st.session_state.get("hr_ready")) and st.session_state.get("hr_bpm") is not None
+        skin_ready = bool(st.session_state.get("skin_ready")) and st.session_state.get("skin_gsr") is not None
+    else:
+        heart_col, skin_col = st.columns(2)
+        if heart_col.button("Heart rate"):
+            st.session_state["hr_started"] = time.monotonic()
+            st.session_state["hr_ready"] = False
+        if skin_col.button("Skin response"):
+            st.session_state["skin_started"] = time.monotonic()
+            st.session_state["skin_ready"] = False
+        heart_waiting = _finish_reading("hr", trace, now, "bpm", _HEART_SECONDS)
+        skin_waiting = _finish_reading("skin", trace, now, "gsr", _SKIN_SECONDS)
+        trends = None
+        if st.session_state.get("hr_ready") or st.session_state.get("skin_ready"):
+            trends = TenSecondTrends(
+                bpm=st.session_state.get("hr_bpm") if st.session_state.get("hr_ready") else None,
+                gsr=st.session_state.get("skin_gsr") if st.session_state.get("skin_ready") else None,
+                steps=None,
+                points=(),
+            )
+        heart_ready = bool(st.session_state.get("hr_ready"))
+        skin_ready = bool(st.session_state.get("skin_ready"))
+    _show_html(
+        render_trend_graphs(
+            trends,
+            steps=live_step_count(activity),
+            sitting_seconds=live_sitting_seconds(activity),
+            heart_waiting=heart_waiting,
+            skin_waiting=skin_waiting,
+            heart_ready=heart_ready,
+            skin_ready=skin_ready,
+            monitoring=monitoring,
+            skin_contact=skin_contact,
+            heart_contact=heart_contact,
+        )
+    )
 
     if activity.data_status is not DataStatus.OK and age is not None:
         st.info(
@@ -519,19 +652,44 @@ def _render_activity_banner() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title=f"{PROJECT_NAME} v{VERSION}", layout="wide")
-    st.title(f"{PROJECT_NAME} v{VERSION}")
+    st.set_page_config(
+        page_title=PROJECT_NAME,
+        layout="wide",
+        initial_sidebar_state="collapsed",
+    )
+    st.markdown(PAGE_CSS, unsafe_allow_html=True)
+    st.markdown(
+        '<div class="mm-top">'
+        f'<p class="mm-brand">{PROJECT_NAME}</p>'
+        '<p class="mm-lead">Say how you feel, then follow a short guided pause.</p>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
     source_choice = _choose_source()
+    if st.session_state.get("physiology_source") != source_choice:
+        for key in (
+            "hr_started",
+            "skin_started",
+            "hr_ready",
+            "skin_ready",
+            "hr_bpm",
+            "skin_gsr",
+            "hr_live_bpm",
+            "hr_live_at",
+        ):
+            st.session_state[key] = None if key.endswith("started") or key.endswith(("bpm", "gsr")) else False
+        st.session_state["physiology_source"] = source_choice
     if source_choice in ("serial", "ble"):
-        st.caption(
-            "A wellbeing-support prototype, not a medical device. You say how you "
-            "feel; MindMitra suggests and guides an activity, then records your own "
-            "report alongside (never instead of) the sensor readings."
+        st.markdown(
+            '<p class="mm-quiet">A wellbeing prototype, not a medical device. '
+            "Readings describe the sensor. They do not decide how you feel.</p>",
+            unsafe_allow_html=True,
         )
     else:
-        st.caption(
-            "Simulator demo. You can try an activity without a wrist sensor. "
-            "Nothing from this practice is saved."
+        st.markdown(
+            '<p class="mm-quiet">Demo mode. You can try an activity without the wearable. '
+            "Nothing from this practice is saved.</p>",
+            unsafe_allow_html=True,
         )
 
     _reader_for(source_choice)

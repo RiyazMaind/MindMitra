@@ -48,12 +48,12 @@ from app.config import (
     DEFAULT_FEELING,
     FEELINGS,
     GUIDED,
-    NEEDS,
     RAW_DATA_DIR,
 )
 from app.pilot.consent import ConsentRequired, PilotSourceError
 from app.dashboard.guided_capture import WindowSourceChanged, require_same_source
-from app.dashboard.insights import build_session_insight, trace_levels
+from app.dashboard.status import friendly_link_error
+from app.dashboard.insights import build_session_insight, help_amount_sentence, trace_levels
 from app.dashboard.service import DashboardService, StartedSession
 from app.database import Database
 from app.database.schema import migrate
@@ -263,17 +263,10 @@ def _render_select(
 ) -> None:
     ss = st.session_state
 
+    st.markdown("### How are you feeling right now?")
     st.caption(
-        "If you are in serious distress, stop here and contact a person who "
-        "can help: your institution's counselling or health service, or a "
-        "local emergency line. MindMitra cannot handle a crisis. Leave crisis "
-        "details out of the notes box."
-    )
-    st.markdown("#### How are you feeling right now?")
-    st.caption(
-        "Pick what fits best. This is self-reported. MindMitra uses your "
-        "answer as the need. It is a wellbeing prototype, and it is a support "
-        "tool rather than a medical device."
+        "If you need urgent help, stop and contact a person who can support you, "
+        "such as campus counselling or a local emergency line."
     )
 
     feeling = st.radio(
@@ -282,72 +275,68 @@ def _render_select(
         index=_FEELING_KEYS.index(DEFAULT_FEELING),
         format_func=lambda key: FEELINGS[key]["label"],
         label_visibility="collapsed",
+        horizontal=True,
     )
     need = FEELINGS[feeling]["need"]
-    st.caption(f"Guided toward: **{NEEDS[need]['label']}**")
 
     minutes = st.slider("Time available (minutes)", 1, 15, 3)
-    student = _pick_student(service)
-    agreed = st.checkbox(
-        "I agree to take part in the consented pilot",
-        help=(
-            "On the simulator this box does not save anything. "
-            "A pilot session needs Wireless (BLE) or Serial (ESP32) and reads the wrist device."
-            if not uses_device
-            else (
-                "Records consent as granted for this pseudonymous id. "
-                "A pilot session reads the wrist device."
+
+    with st.expander("Session details"):
+        student = _pick_student(service)
+        agreed = st.checkbox(
+            "I agree to take part in the consented pilot",
+            help=(
+                "On the simulator this box does not save anything. "
+                "A pilot session needs Wireless (BLE) or Serial (ESP32) and reads the wrist device."
+                if not uses_device
+                else (
+                    "Records consent as granted for this pseudonymous id. "
+                    "A pilot session reads the wrist device."
+                )
+            ),
+        )
+        start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
+        if start_mode == "demo":
+            st.caption("Demo sessions are not saved.")
+        elif start_mode == "pilot":
+            st.caption(
+                "This session is saved under the id above, with your answer kept "
+                "separate from the sensor window."
             )
-        ),
-    )
-    start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
-    if start_mode == "demo":
-        st.caption(
-            "Simulator demo. You can try the activity without a wrist sensor. "
-            "Nothing is saved: no consent, no session, and no readings."
+        candidates = service.activities_for(need, available_time_seconds=minutes * 60)
+        choice_labels = {"auto": "Let MindMitra choose for me"}
+        for activity in candidates:
+            choice_labels[activity.activity_id] = activity.name
+        pick = st.selectbox(
+            "Preferred activity (optional)",
+            options=["auto", *[a.activity_id for a in candidates]],
+            format_func=lambda key: choice_labels[key],
         )
-    elif start_mode == "pilot":
-        st.caption(
-            "Consent applies to the id above. This session reads the wrist "
-            "device. The live view pauses while each sensor window is "
-            "captured, then resumes. A session stores the need you pick, the "
-            "activity, whether you finish, your own feedback, and the sensor "
-            "window, kept separate from that feedback."
-        )
-    with st.expander("Leave the pilot"):
-        st.caption(
-            "Withdraw deletes that id's sessions and raw files and keeps the "
-            "id with consent recorded as withdrawn. Erase also removes the id."
-        )
-        leave_col, erase_col = st.columns(2)
-        if leave_col.button("Withdraw this id"):
-            _forget_id(service, student, erase=False)
-        if erase_col.button("Erase this id"):
-            _forget_id(service, student, erase=True)
-
-    if student.strip() and st.button("Past sessions", key="open_history_select"):
-        st.session_state["guide_report_student"] = student.strip()
-        st.session_state["guide_stage"] = "history"
-        st.rerun()
-
-    candidates = service.activities_for(need, available_time_seconds=minutes * 60)
-    choice_labels = {"auto": "Let MindMitra choose for me"}
-    for activity in candidates:
-        choice_labels[activity.activity_id] = activity.name
-    pick = st.selectbox(
-        "Preferred activity (optional)",
-        options=["auto", *[a.activity_id for a in candidates]],
-        format_func=lambda key: choice_labels[key],
-    )
+        if student.strip() and st.button("Past sessions", key="open_history_select"):
+            st.session_state["guide_report_student"] = student.strip()
+            st.session_state["guide_stage"] = "history"
+            st.rerun()
+        with st.expander("Leave the pilot"):
+            st.caption(
+                "Withdraw deletes that id's sessions and keeps the id marked as withdrawn. "
+                "Erase also removes the id."
+            )
+            leave_col, erase_col = st.columns(2)
+            if leave_col.button("Withdraw this id"):
+                _forget_id(service, student, erase=False)
+            if erase_col.button("Erase this id"):
+                _forget_id(service, student, erase=True)
 
     if st.button("Start session", type="primary"):
         before_samples = _recent_samples(live_snapshot)
         preferences = () if pick == "auto" else (pick,)
         student_id = student.strip()
+        start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
+        if not student_id and start_mode != "pilot":
+            student_id = "student"
         if not student_id:
             st.warning("Select a saved id, or add a new student.")
             return
-        start_mode = guided_start_mode(uses_device=uses_device, agreed=agreed)
         if start_mode == "pilot" and student_id == "student":
             st.warning(
                 "Choose a pseudonymous id for the pilot. "
@@ -404,7 +393,7 @@ def _render_select(
                     st.caption("Consent is recorded as granted. No session was logged.")
                 return
             except CaptureError as exc:
-                st.warning(f"The wrist device did not produce a window: {exc}")
+                st.warning(friendly_link_error(str(exc)))
                 if agreed:
                     st.caption("Consent is recorded as granted. No session was logged.")
                 return
@@ -479,6 +468,7 @@ def _render_active(service: DashboardService, open_window, live_snapshot=None) -
     minutes = plan.total_seconds / 60
     length = f"{minutes:.0f} min" if minutes >= 1 else f"{plan.total_seconds:.0f} s"
     st.caption(f"About {length} of guided practice. Follow the on-screen guide.")
+    _render_activity_monitor(live_snapshot)
 
     _render_player(
         _player_html(plan, int(GUIDED.get("countdown_seconds", 3))),
@@ -486,7 +476,7 @@ def _render_active(service: DashboardService, open_window, live_snapshot=None) -
     )
 
     done_col, cancel_col = st.columns([2, 1])
-    if done_col.button("Finished - give feedback", type="primary"):
+    if done_col.button("Finished, give feedback", type="primary"):
         ss["guide_after_samples"] = _recent_samples(
             live_snapshot, not_before=ss.get("guide_started_at")
         )
@@ -627,6 +617,14 @@ def _window_level(window, group: str, field: str):
     return feature.value
 
 
+@st.fragment(run_every=0.5)
+def _render_activity_monitor(live_snapshot) -> None:
+    """Collect readings during the activity without showing live numbers."""
+    st.caption(
+        "Readings are collected during this activity and compared after you finish."
+    )
+
+
 def _recent_samples(live_snapshot, *, not_before: float | None = None) -> list:
     """Samples from the live graphs over the last 30 seconds.
 
@@ -724,6 +722,13 @@ def _render_insight(service: DashboardService, result) -> None:
     )
 
     st.markdown(f"### {activity_name}")
+    st.markdown("#### How much this helped")
+    st.markdown(
+        help_amount_sentence(
+            analysis.subjective.helped,
+            analysis.subjective.rating,
+        )
+    )
     st.markdown("#### How this went")
     st.markdown(insight.helped_sentence)
     if analysis.duration_seconds:
@@ -732,7 +737,7 @@ def _render_insight(service: DashboardService, result) -> None:
     st.markdown("#### What changed")
     if used_live:
         st.caption(
-            "Taken from the graphs: the 30 seconds before you started, "
+            "Compared with the 30 seconds before you started, "
             "and the last 30 seconds of the activity."
         )
     if insight.steps_sentence:
@@ -860,10 +865,10 @@ def _player_html(plan, countdown_seconds: int) -> str:
 _PLAYER_TEMPLATE = r"""
 <div class="mm-guided">
   <style>
-    .mm-guided { background:#0e1117; color:#fafafa; border:1px solid rgba(255,255,255,0.12);
-      border-radius:16px; padding:16px 16px 20px; text-align:center; box-sizing:border-box;
-      font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    .mm-guided .mmg-meta { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:#8b949e; }
+    .mm-guided { background:#f4f7f5; color:#1b2c29; border:1px solid #d3dfda;
+      border-radius:20px; padding:16px 16px 20px; text-align:center; box-sizing:border-box;
+      font-family:"Nunito Sans", "Segoe UI", sans-serif; }
+    .mm-guided .mmg-meta { font-size:13px; letter-spacing:0; text-transform:none; color:#4d635e; }
     .mm-guided .mmg-stage { min-height:240px; display:flex; align-items:center; justify-content:center; gap:16px; flex-wrap:wrap; }
     .mm-guided .mmg-figure { width:min(420px, 100%); flex:1 1 280px; }
     .mm-guided .mmg-figure img { width:100%; height:auto; display:block; border-radius:12px; background:#f3eadf; }
@@ -872,16 +877,16 @@ _PLAYER_TEMPLATE = r"""
     .mm-guided .mmg-circle { width:152px; height:152px; border-radius:50%; display:flex; align-items:center;
       justify-content:center; will-change:transform; box-shadow:0 0 46px rgba(76,139,245,.28);
       background:radial-gradient(circle at 30% 30%, #8ab6ff, #3f6fd1); transform:scale(.72); }
-    .mm-guided .mmg-count { font-size:46px; font-weight:700; color:#fff; text-shadow:0 2px 8px rgba(0,0,0,.35); }
-    .mm-guided .mmg-label { font-size:26px; font-weight:600; min-height:34px; }
-    .mm-guided .mmg-label.mmg-small { font-size:18px; font-weight:500; color:#e6edf3; line-height:1.35; min-height:50px; }
-    .mm-guided .mmg-hint { color:#9aa4b2; font-size:14px; margin-top:6px; min-height:20px; }
-    .mm-guided .mmg-progress { height:8px; background:rgba(255,255,255,.10); border-radius:999px; overflow:hidden;
+    .mm-guided .mmg-count { font-size:46px; font-weight:700; color:#fff; text-shadow:0 2px 8px rgba(0,0,0,.25); }
+    .mm-guided .mmg-label { font-size:26px; font-weight:700; min-height:34px; color:#1b2c29; }
+    .mm-guided .mmg-label.mmg-small { font-size:18px; font-weight:600; color:#1b2c29; line-height:1.35; min-height:50px; }
+    .mm-guided .mmg-hint { color:#4d635e; font-size:14px; margin-top:6px; min-height:20px; }
+    .mm-guided .mmg-progress { height:8px; background:#d3dfda; border-radius:999px; overflow:hidden;
       margin:16px 4px; }
     .mm-guided .mmg-bar { height:100%; width:0%; border-radius:999px;
-      background:linear-gradient(90deg,#3ba55d,#4c8bf5); transition:width .18s linear; }
-    .mm-guided .mmg-start { background:#4c8bf5; color:#fff; border:0; border-radius:10px; padding:11px 22px;
-      font-size:15px; font-weight:600; cursor:pointer; }
+      background:#0d6e64; transition:width .18s linear; }
+    .mm-guided .mmg-start { background:#0d6e64; color:#fff; border:0; border-radius:999px; padding:11px 22px;
+      font-size:15px; font-weight:700; cursor:pointer; }
     .mm-guided .mmg-start:disabled { opacity:.55; cursor:default; }
   </style>
   <div class="mmg-meta" id="mmg_meta"></div>

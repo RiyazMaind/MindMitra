@@ -54,4 +54,4 @@ def test_new_session_defaults_to_the_running_wireless_source(
     assert _sidebar_source_index("ble") == 1
     assert _sidebar_source_index("serial") == 2
     assert _sidebar_source_index("simulated") == 0
-    assert _sidebar_source_index(None) == 0
+    assert _sidebar_source_index(None) == 1

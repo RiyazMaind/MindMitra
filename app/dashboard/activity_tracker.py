@@ -14,11 +14,11 @@ It composes three pieces:
       the accelerometer/gyroscope stream into rolling-window movement
       states (``LOW_MOVEMENT`` / ``BRIEF_MOVEMENT`` /
       ``SUSTAINED_ACTIVITY`` / ``UNKNOWN``, config ``MOVEMENT``);
-    - :class:`app.dashboard.study_session.StudySession`, the continuous
-      study-session timer: it accumulates across brief movements, resets
-      only on confirmed sustained activity, holds while sensor data is
-      missing/stale, and fires one break reminder per interval
-      (45 minutes by default).
+    - :class:`app.dashboard.study_session.StudySession`, the sitting
+      timer: it counts time while the person stays in the same place,
+      ignores small sitting movements, resets to 0 when a walking bout
+      starts, holds while sensor data is missing/stale, and fires one
+      break reminder per interval (45 minutes by default).
 
 Motion classification describes *motion only*.  Sitting posture cannot be
 confirmed from a wrist sensor, so ``sedentary_seconds`` is a
@@ -51,8 +51,6 @@ from app.processing.movement import (
 __all__ = ["ActivitySummary", "ActivityTracker", "format_duration"]
 
 _STEP_RATE_WINDOW_SECONDS = 60.0
-
-_TRACKING_STATES = (MovementState.LOW_MOVEMENT, MovementState.BRIEF_MOVEMENT)
 
 
 @dataclass(frozen=True)
@@ -118,6 +116,11 @@ class ActivityTracker:
             merged["movement_min_duration_seconds"]
         )
         self.movement_gap_seconds = float(merged["movement_gap_seconds"])
+        self.walk_steps_to_start = int(merged.get("walk_steps_to_start", 4))
+        self.walk_step_window_seconds = float(
+            merged.get("walk_step_window_seconds", 5.0)
+        )
+        self.walk_hold_seconds = float(merged.get("walk_hold_seconds", 2.5))
 
         self.classifier = MovementClassifier(config=merged)
         self.session = StudySession(config=merged)
@@ -127,6 +130,7 @@ class ActivityTracker:
         self._step_times: deque = deque(maxlen=4000)
         self._prev_deviation = 0.0
         self._last_step_at: Optional[float] = None
+        self._walking = False
         # Step-gate debounce state (minor/short hand movement is ignored)
         self._motion_started_at: Optional[float] = None
         self._motion_last_at: Optional[float] = None
@@ -148,19 +152,11 @@ class ActivityTracker:
         # Evidence point *before* the new sample: if the stream was silent,
         # the session must hold from here, not count the outage.
         evidence_at = self.classifier.last_sample_at
-        prev_state = self.classifier.state
-        accepted = self.classifier.feed(reading, now=now)
+        self.classifier.feed(reading, now=now)
         self.samples += 1
 
         if magnitude is not None:
             self._count_step(float(magnitude), now)
-
-        if (
-            accepted
-            and self.classifier.state is MovementState.SUSTAINED_ACTIVITY
-            and prev_state is not MovementState.SUSTAINED_ACTIVITY
-        ):
-            self.session.new_interval(now)
 
         self._advance_session(now, evidence_at)
 
@@ -210,14 +206,34 @@ class ActivityTracker:
 
         self._prev_deviation = deviation
 
+    def _recent_step_count(self, now: float) -> int:
+        start = now - self.walk_step_window_seconds
+        return sum(1 for stamped in self._step_times if start <= stamped <= now)
+
+    def _update_walking(self, now: float) -> None:
+        """Start a walking bout from a short run of steps; ignore isolated steps."""
+        if self._recent_step_count(now) >= self.walk_steps_to_start:
+            if not self._walking:
+                self.session.new_interval(now)
+            self._walking = True
+            return
+        if (
+            self._walking
+            and self._last_step_at is not None
+            and (now - self._last_step_at) > self.walk_hold_seconds
+        ):
+            self._walking = False
+
     def _advance_session(self, now: float, evidence_at: Optional[float]) -> None:
-        """Tick the session timer from the classifier's current view."""
+        """Tick the sitting timer from live data and walking bouts.
+
+        Small sitting movements do not reset the timer. A walking bout
+        does: the clock goes to 0 and stays there until walking stops.
+        Missing or stale data holds the last sitting time.
+        """
+        self._update_walking(now)
         status = self.classifier.data_status(now)
-        if status is DataStatus.OK:
-            effective_state = self.classifier.state
-        else:
-            effective_state = MovementState.UNKNOWN  # stale/missing != sitting
-        tracking = effective_state in _TRACKING_STATES
+        tracking = status is DataStatus.OK and not self._walking
         credit_until = None if tracking else evidence_at
         self.session.advance(now, tracking=tracking, credit_until=credit_until)
 
@@ -228,6 +244,7 @@ class ActivityTracker:
         self._step_times.clear()
         self._prev_deviation = 0.0
         self._last_step_at = None
+        self._walking = False
         self._motion_started_at = None
         self._motion_last_at = None
         self._motion_established = False

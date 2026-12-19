@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence
 
 from app.config import QUALITY
-from app.dashboard.readouts import accepted_bpm
+from app.dashboard.readouts import _valid_gsr, window_heart_rate
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,25 @@ class TraceLevels:
     heart: Optional[float]
     gsr: Optional[float]
     steps: Optional[int]
+
+
+def help_amount_sentence(helped: Optional[bool], rating: Optional[float]) -> str:
+    """How much the student said the activity helped.
+
+    The student's own answer is the result. A missing rating stays out
+    of the sentence instead of becoming a made-up score.
+    """
+    if helped is True:
+        lead = "This activity helped."
+    elif helped is False:
+        lead = "This activity did not help."
+    else:
+        lead = "This activity helped a little."
+    if rating is None:
+        return lead
+    score = int(round(float(rating) * 10))
+    score = max(0, min(10, score))
+    return f"{lead} You rated how you feel now as {score} out of 10."
 
 
 def build_session_insight(
@@ -324,27 +343,27 @@ def trace_levels(
     bpm_min: float = QUALITY["bpm_min"],
     bpm_max: float = QUALITY["bpm_max"],
 ) -> TraceLevels:
-    """Median heart rate and GSR, plus steps, for samples from one window.
+    """Heart rate and GSR, plus steps, for samples from one window.
 
-    A firmware BPM of 0, a blank, a value under 45, or a beat while the
-    optical sensor is off the skin is left out. GSR keeps a zero, because
-    zero can be a real sensor count.
+    Heart rate comes from the infrared pulse when that waveform is
+    present. A firmware BPM of 0, a blank, a value under 45, or a beat
+    while the optical sensor is off the skin is left out. A GSR rail,
+    including zero, is left out because that is a pad that is not reading.
     Steps are the count of steps in the window, not a running total.
     """
-    beats = []
+    rows = []
     conductances = []
     steps = 0
     saw_sample = False
     for row in samples or ():
         saw_sample = True
-        bpm = accepted_bpm(
-            _field(row, "bpm"),
-            ir=_field(row, "ir"),
-            bpm_min=bpm_min,
-            bpm_max=bpm_max,
-        )
-        if bpm is not None:
-            beats.append(bpm)
+        rows.append({
+            "t": _field(row, "t"),
+            "bpm": _field(row, "bpm"),
+            "ir": _field(row, "ir"),
+            "gsr": _field(row, "gsr"),
+            "step": _field(row, "step"),
+        })
         gsr = _valid_gsr(_field(row, "gsr"))
         if gsr is not None:
             conductances.append(gsr)
@@ -354,14 +373,12 @@ def trace_levels(
     if not saw_sample:
         return TraceLevels(heart=None, gsr=None, steps=None)
     return TraceLevels(
-        heart=None if not beats else float(statistics.median(beats)),
+        heart=window_heart_rate(
+            rows, bpm_min=bpm_min, bpm_max=bpm_max, firmware="median"
+        ),
         gsr=None if not conductances else float(statistics.median(conductances)),
         steps=steps,
     )
-
-
-def _valid_gsr(value) -> Optional[float]:
-    return _finite(value)
 
 
 def _valid_step(value) -> int:

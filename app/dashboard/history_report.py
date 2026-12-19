@@ -97,20 +97,20 @@ def history_screen_html(student_id: str, reports: Sequence[SessionReport]) -> st
     return f"""
 <div class="mm-history">
   <style>
-    .mm-history {{ font-family: "Segoe UI", sans-serif; color: #243044; background:#f6f1e8; border-radius:22px; padding:22px 22px 10px; }}
+    .mm-history {{ font-family: "Nunito Sans", "Segoe UI", sans-serif; color: #1b2c29; background:#f4f7f5; border-radius:22px; padding:22px 22px 10px; }}
     .mm-history .mm-history-head {{ margin-bottom:16px; }}
-    .mm-history h2 {{ margin:0; font-size:28px; letter-spacing:-0.03em; color:#243044; }}
-    .mm-history .mm-history-who {{ margin:4px 0 0; color:#6d543c; font-weight:600; }}
-    .mm-history .mm-history-note {{ margin:8px 0 0; max-width:640px; color:#6d543c; font-size:14px; line-height:1.45; }}
+    .mm-history h2 {{ margin:0; font-size:28px; letter-spacing:-0.03em; color:#1b2c29; }}
+    .mm-history .mm-history-who {{ margin:4px 0 0; color:#3d524d; font-weight:600; }}
+    .mm-history .mm-history-note {{ margin:8px 0 0; max-width:640px; color:#4d635e; font-size:14px; line-height:1.45; }}
     .mm-history .mm-stats {{ display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:16px; }}
-    .mm-history .mm-stat {{ background:#fff; border:1px solid #e6ebf2; border-radius:14px; padding:12px 14px; }}
+    .mm-history .mm-stat {{ background:#fff; border:1px solid #d3dfda; border-radius:14px; padding:12px 14px; }}
     .mm-history .mm-stat b {{ display:block; font-size:26px; line-height:1; }}
-    .mm-history .mm-stat span {{ color:#667085; font-size:12px; }}
-    .mm-history .mm-card {{ background:#fffdf8; border:1px solid #eadfce; border-radius:18px; padding:16px 18px; margin:0 0 12px; box-shadow:0 8px 24px rgba(70, 48, 20, 0.05); }}
+    .mm-history .mm-stat span {{ color:#4d635e; font-size:12px; }}
+    .mm-history .mm-card {{ background:#fff; border:1px solid #d3dfda; border-radius:18px; padding:16px 18px; margin:0 0 12px; }}
     .mm-history .mm-card-top {{ display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }}
-    .mm-history .mm-when {{ color:#8a7560; font-size:12px; letter-spacing:0.02em; }}
-    .mm-history .mm-card h3 {{ margin:4px 0 6px; font-size:20px; color:#243044; }}
-    .mm-history .mm-feeling {{ display:inline-block; background:#f3ebe1; color:#6d543c; border-radius:999px; padding:3px 10px; font-size:12px; }}
+    .mm-history .mm-when {{ color:#4d635e; font-size:12px; letter-spacing:0.02em; }}
+    .mm-history .mm-card h3 {{ margin:4px 0 6px; font-size:20px; color:#1b2c29; }}
+    .mm-history .mm-feeling {{ display:inline-block; background:#dce8e3; color:#2c4a44; border-radius:999px; padding:3px 10px; font-size:12px; }}
     .mm-history .mm-badge {{ border-radius:999px; padding:6px 10px; font-size:12px; font-weight:700; white-space:nowrap; }}
     .mm-history .mm-yes {{ background:#e5f6ea; color:#1f7a3a; }}
     .mm-history .mm-mid {{ background:#fff4d8; color:#8a5a00; }}

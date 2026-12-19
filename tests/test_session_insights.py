@@ -5,7 +5,7 @@ GSR are before/after observations. Past help counts only sessions the
 student marked as helped.
 """
 
-from app.dashboard.insights import build_session_insight
+from app.dashboard.insights import build_session_insight, help_amount_sentence
 
 
 def _history(*rows):
@@ -245,6 +245,36 @@ def test_live_trace_change_ignores_a_missing_beat_and_counts_steps():
     assert levels.steps == 2
 
 
+def test_help_amount_uses_the_students_answer_and_rating():
+    assert help_amount_sentence(True, 0.8) == (
+        "This activity helped. You rated how you feel now as 8 out of 10."
+    )
+    assert help_amount_sentence(None, 0.6) == (
+        "This activity helped a little. You rated how you feel now as 6 out of 10."
+    )
+    assert help_amount_sentence(False, 0.3) == (
+        "This activity did not help. You rated how you feel now as 3 out of 10."
+    )
+
+
+def test_help_amount_does_not_invent_a_rating():
+    assert help_amount_sentence(True, None) == "This activity helped."
+    assert "out of 10" not in help_amount_sentence(False, None)
+
+
+def test_live_trace_leaves_rail_skin_response_blank():
+    from app.dashboard.insights import trace_levels
+
+    levels = trace_levels(
+        [
+            {"bpm": 70, "gsr": 0, "step": 0, "ir": 120_000},
+            {"bpm": 72, "gsr": 0, "step": 0, "ir": 120_000},
+            {"bpm": 71, "gsr": 20, "step": 0, "ir": 120_000},
+        ]
+    )
+    assert levels.gsr is None
+
+
 def test_live_trace_ignores_an_off_skin_heart_rate():
     from app.dashboard.insights import trace_levels
 
@@ -256,3 +286,23 @@ def test_live_trace_ignores_an_off_skin_heart_rate():
     )
     assert levels.heart is None
     assert levels.gsr == 41
+
+
+def test_live_trace_uses_pulse_timing_when_firmware_bpm_jumps():
+    import math
+
+    from app.dashboard.insights import trace_levels
+
+    samples = []
+    for index in range(250):
+        t = index / 25.0
+        samples.append({
+            "t": t,
+            "bpm": 72.0 if t < 4 else 128.0,
+            "gsr": 400,
+            "ir": 120_000 + 900 * math.sin(2.0 * math.pi * 1.25 * t),
+            "step": 0,
+        })
+    levels = trace_levels(samples)
+    assert levels.heart == 75.0 or abs(levels.heart - 75.0) <= 4.0
+    assert levels.heart != 128.0

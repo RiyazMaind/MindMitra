@@ -5,13 +5,22 @@ count. A firmware BPM of 0 means "no beat", so it must never appear as
 the displayed heart rate.
 """
 
+import json
+import math
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.dashboard.readouts import (
+    TenSecondTrends,
+    clicked_window_average,
     heart_rate_readout,
+    held_display_bpm,
+    live_rolling_average,
+    live_sitting_seconds,
+    live_step_count,
     render_dashboards,
     render_trend_graphs,
     steps_readout,
@@ -197,10 +206,9 @@ def test_small_changes_stay_small_on_the_graph():
         {"t": 15.0, "bpm": 74, "gsr": 430, "step": 0},
     ]
     html = render_trend_graphs(ten_second_trends(samples, now=20.0, history=20.0))
-    heart = html.split("GSR")[0]
-    heights = [int(match) for match in re.findall(r"height:(\d+)%", heart)]
-    assert len(heights) >= 2
-    assert max(heights) - min(heights) <= 20
+    assert "mm-spark" not in html
+    assert "mm-bar" not in html
+    assert ">70<" in html or ">74<" in html
 
 
 def test_trend_graphs_show_bpm_gsr_and_steps_without_a_table():
@@ -208,13 +216,17 @@ def test_trend_graphs_show_bpm_gsr_and_steps_without_a_table():
         {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
         {"t": 2.0, "bpm": 80, "gsr": 500, "step": 2},
     ]
-    html = render_trend_graphs(ten_second_trends(samples, now=10.0, history=10.0))
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=2,
+    )
     assert "Heart rate" in html
-    assert "GSR" in html
+    assert "Skin response" in html
     assert "Steps" in html
+    assert "20-second" in html
     assert "10-second" in html
     assert "<table" not in html
-    assert html.count('class="mm-bar"') >= 1
+    assert "mm-spark" not in html
     assert ">75<" in html
     assert ">450<" in html
     assert ">2<" in html
@@ -256,3 +268,668 @@ def test_heart_rate_just_above_the_firmware_floor_is_not_a_beat():
     samples = [{"t": 8.0, "bpm": 35, "gsr": 10, "step": 0}]
     view = ten_second_trends(samples, now=10.0, history=10.0)
     assert view.bpm is None
+
+
+def test_trend_graphs_keep_the_readings_without_engineering_notes():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 2},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=2,
+    )
+    assert "Heart rate" in html
+    assert "Skin response" in html
+    assert "Steps" in html
+    assert "Unvalidated wrist estimate" not in html
+    assert "Each bar is one finished" not in html
+    assert "The scale stays wide" not in html
+
+
+def _card(html: str, title: str) -> str:
+    marker = f'mm-kicker">{title}'
+    assert marker in html
+    rest = html.split(marker, 1)[1]
+    next_card = rest.find('mm-kicker">')
+    return rest if next_card < 0 else rest[:next_card]
+
+
+def test_ten_second_average_is_only_on_heart_rate_and_skin_response():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 2},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=9,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    steps = _card(html, "Steps")
+    assert "20-second average" in heart
+    assert "10-second average" in skin
+    assert "10-second" not in steps
+    assert "20-second" not in steps
+    assert "10 s" not in steps
+    assert "in 10 s" not in steps
+
+
+def test_steps_card_shows_the_live_total_not_the_10_second_count():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 1},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 1},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=9,
+    )
+    steps = _card(html, "Steps")
+    assert ">9<" in steps
+    assert ">2<" not in steps
+
+
+def test_live_step_count_is_blank_unless_the_sensor_is_live():
+    assert live_step_count(_activity(steps=7, data_status=DataStatus.OK)) == 7
+    assert live_step_count(_activity(steps=0, data_status=DataStatus.OK)) == 0
+    assert live_step_count(_activity(steps=7, data_status=DataStatus.STALE)) is None
+    assert live_step_count(_activity(steps=7, data_status=DataStatus.MISSING)) is None
+
+
+def test_steps_card_stays_blank_when_the_live_count_is_missing():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 1},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 1},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=None,
+    )
+    steps = _card(html, "Steps")
+    assert "—" in steps
+    assert ">0<" not in steps
+    assert ">2<" not in steps
+
+
+def test_activity_card_shows_walked_steps_and_sitting_time():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 1},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 1},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=9,
+        sitting_seconds=1350.0,
+    )
+    card = html.split('class="mm-card mm-steps"', 1)[1]
+    assert ">9<" in card
+    assert "22m 30s" in card
+    assert "walked" in card.lower()
+    assert "sitting" in card.lower()
+    assert "Live count" not in card
+
+
+def test_live_sitting_seconds_is_blank_unless_known_and_live():
+    assert live_sitting_seconds(_activity(sedentary_seconds=90.0)) == 90.0
+    assert live_sitting_seconds(_activity(sedentary_seconds=0.0)) == 0.0
+    assert live_sitting_seconds(_activity(sedentary_seconds=None)) is None
+    assert live_sitting_seconds(
+        _activity(sedentary_seconds=90.0, data_status=DataStatus.STALE)
+    ) is None
+    assert live_sitting_seconds(
+        _activity(sedentary_seconds=90.0, data_status=DataStatus.MISSING)
+    ) is None
+
+
+def test_heart_rate_and_skin_stay_unread_until_a_reading_is_taken():
+    html = render_trend_graphs(None, steps=4, sitting_seconds=12.0)
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    steps = _card(html, "Steps")
+    assert "—" in heart
+    assert "—" in skin
+    assert ">4<" in steps
+    assert "92.1" not in html
+    assert "20-second average" not in heart
+    assert "10-second average" not in skin
+    assert "wait 20 seconds" in heart
+    assert "wait 10 seconds" in skin
+
+
+def test_waiting_reading_shows_the_countdown_not_an_average():
+    html = render_trend_graphs(
+        None,
+        steps=4,
+        sitting_seconds=12.0,
+        heart_waiting=7.2,
+        skin_waiting=3.1,
+        heart_ready=False,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    assert "Measuring... 7s left" in heart
+    assert "Measuring... 3s left" in skin
+    assert ">7<" in heart
+    assert ">3<" in skin
+    assert "20-second average" not in heart
+    assert "10-second average" not in skin
+    assert "—" not in heart
+    assert "—" not in skin
+
+
+def test_reading_cards_have_no_graphs():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 0},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=4,
+        sitting_seconds=12.0,
+    )
+    assert "mm-spark" not in html
+    assert "mm-bar" not in html
+    assert ">75<" in html
+    assert ">450<" in html
+
+
+def test_clicked_average_waits_ten_seconds_then_uses_that_window():
+    samples = [
+        {"t": 4.0, "bpm": 60, "gsr": 100, "ir": 120_000},
+        {"t": 12.0, "bpm": 90, "gsr": 500, "ir": 120_000},
+        {"t": 18.0, "bpm": 80, "gsr": 700, "ir": 120_000},
+        {"t": 21.0, "bpm": 110, "gsr": 900, "ir": 120_000},
+    ]
+    waiting = clicked_window_average(samples, started_at=10.0, now=19.0)
+    assert waiting is None
+    done = clicked_window_average(samples, started_at=10.0, now=20.0)
+    assert done.bpm == 85.0
+    assert done.gsr == 600.0
+
+
+def test_clicked_heart_rate_waits_twenty_seconds_then_uses_that_window():
+    samples = _pulse_rows(0.0, 20.0, 75.0, 118.0)
+    waiting = clicked_window_average(
+        samples, started_at=0.0, now=19.0, window=20.0
+    )
+    assert waiting is None
+    done = clicked_window_average(
+        samples, started_at=0.0, now=20.0, window=20.0
+    )
+    assert done.bpm == pytest.approx(75.0, abs=4.0)
+
+
+def test_clicked_reading_shows_heart_rate_and_skin_response():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 0},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=4,
+        sitting_seconds=12.0,
+    )
+    assert ">75<" in _card(html, "Heart rate")
+    assert ">450<" in _card(html, "Skin response")
+
+
+def test_live_rolling_average_uses_the_latest_ten_seconds():
+    samples = [
+        {"t": 1.0, "bpm": 60, "gsr": 100, "ir": 120_000},
+        {"t": 12.0, "bpm": 90, "gsr": 500, "ir": 120_000},
+        {"t": 18.0, "bpm": 80, "gsr": 700, "ir": 120_000},
+        {"t": 21.0, "bpm": 110, "gsr": 900, "ir": 120_000},
+    ]
+    view = live_rolling_average(samples, now=20.0)
+    assert view.bpm == 85.0
+    assert view.gsr == 600.0
+
+
+def test_live_rolling_average_stays_blank_when_the_window_has_no_beat():
+    samples = [
+        {"t": 18.0, "bpm": 0, "gsr": 400, "ir": 120_000},
+        {"t": 19.0, "bpm": 35, "gsr": 410, "ir": 1_500},
+    ]
+    view = live_rolling_average(samples, now=20.0)
+    assert view.bpm is None
+    assert view.gsr == 405.0
+
+
+def test_activity_cards_do_not_show_live_readings():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=72.0, gsr=410, steps=None, points=()),
+        steps=3,
+        sitting_seconds=8.0,
+        monitoring=True,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    assert ">72<" not in heart
+    assert ">410<" not in skin
+    assert "Live during this activity" not in html
+    assert "Collected during this activity" in heart
+    assert "Collected during this activity" in skin
+    assert "Click the button" not in html
+    assert "mm-spark" not in html
+    assert "mm-bar" not in html
+
+
+def test_activity_cards_keep_the_last_finished_measure():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=75.0, gsr=312, steps=None, points=()),
+        steps=3,
+        sitting_seconds=8.0,
+        heart_ready=True,
+        skin_ready=True,
+        monitoring=True,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    assert ">75<" in heart
+    assert ">312<" in skin
+    assert "—" not in heart
+    assert "—" not in skin
+    assert "Collected during this activity" in heart
+    assert "Collected during this activity" in skin
+
+
+def test_unknown_sitting_time_stays_blank_not_zero():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 400, "step": 0},
+        {"t": 2.0, "bpm": 80, "gsr": 500, "step": 0},
+    ]
+    html = render_trend_graphs(
+        ten_second_trends(samples, now=10.0, history=10.0),
+        steps=4,
+        sitting_seconds=None,
+    )
+    card = html.split('class="mm-card mm-steps"', 1)[1]
+    assert ">4<" in card
+    assert "—" in card
+    assert "0s" not in card
+
+
+def _pulse_rows(start, seconds, pulse_bpm, firmware_bpm, *, hz=25.0):
+    """Wrist-like IR pulse with a separate, possibly jumpy, firmware BPM."""
+    rows = []
+    count = int(seconds * hz)
+    for index in range(count):
+        t = start + index / hz
+        phase = 2.0 * math.pi * (pulse_bpm / 60.0) * (t - start)
+        rows.append({
+            "t": t,
+            "bpm": firmware_bpm(t - start) if callable(firmware_bpm) else firmware_bpm,
+            "gsr": 400,
+            "ir": 120_000 + 900 * math.sin(phase),
+            "step": 0,
+        })
+    return rows
+
+
+def test_live_heart_rate_follows_the_pulse_when_firmware_bpm_jumps():
+    samples = _pulse_rows(
+        10.0,
+        10.0,
+        75.0,
+        lambda age: 72.0 if age < 3 else (118.0 if age < 6 else 58.0),
+    )
+    view = live_rolling_average(samples, now=20.0)
+    assert view.bpm == pytest.approx(75.0, abs=4.0)
+
+
+def test_clicked_heart_rate_follows_the_pulse_when_firmware_bpm_jumps():
+    samples = _pulse_rows(
+        10.0,
+        20.0,
+        75.0,
+        lambda age: 130.0 if age < 5 else 61.0,
+    )
+    view = clicked_window_average(
+        samples, started_at=10.0, now=30.0, window=20.0
+    )
+    assert view.bpm == pytest.approx(75.0, abs=4.0)
+
+
+def test_live_heart_rate_ignores_a_short_burst_of_doubled_peaks():
+    samples = _pulse_rows(0.0, 10.0, 75.0, 118.0)
+    # A few extra peaks make some intervals look twice as fast.
+    for row in samples:
+        age = row["t"]
+        if 4.0 <= age <= 4.2 or 6.4 <= age <= 6.6:
+            row["ir"] += 700
+    view = live_rolling_average(samples, now=10.0)
+    assert view.bpm is None or view.bpm == pytest.approx(75.0, abs=6.0)
+    assert view.bpm != pytest.approx(150.0, abs=8.0)
+
+
+def test_held_heart_rate_covers_a_short_blank_gap_only():
+    assert held_display_bpm(None, 74.0, 10.0, 12.5) == 74.0
+    assert held_display_bpm(None, 74.0, 10.0, 15.0) is None
+    assert held_display_bpm(71.0, 74.0, 10.0, 12.0) == 71.0
+    assert held_display_bpm(None, None, None, 12.0) is None
+
+
+def test_live_heart_rate_stays_steady_across_half_second_updates():
+    samples = _pulse_rows(
+        0.0,
+        16.0,
+        78.0,
+        lambda age: 80.0 if age < 8 else 125.0,
+    )
+    first = live_rolling_average(samples, now=14.0)
+    second = live_rolling_average(samples, now=14.5)
+    third = live_rolling_average(samples, now=15.0)
+    assert first.bpm == pytest.approx(78.0, abs=4.0)
+    assert second.bpm == pytest.approx(first.bpm, abs=2.0)
+    assert third.bpm == pytest.approx(first.bpm, abs=2.0)
+
+
+def test_weaker_sitting_pulse_still_reports_heart_rate():
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_weak_sitting.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    view = clicked_window_average(
+        samples, started_at=0.0, now=20.0, window=20.0
+    )
+    assert view.bpm == pytest.approx(71.4, abs=4.0)
+    assert view.gsr is None
+
+
+def test_weak_wrist_noise_does_not_show_the_firmware_bpm():
+    samples = []
+    for index in range(250):
+        t = index / 25.0
+        samples.append({
+            "t": t,
+            "bpm": 132.8,
+            "gsr": 20,
+            "ir": 139_700 + 12 * math.sin(index * 1.7) + 8 * math.sin(index * 0.37),
+            "step": 0,
+        })
+    view = live_rolling_average(samples, now=samples[-1]["t"])
+    assert view.bpm is None
+
+
+def test_dicrotic_notch_does_not_double_the_heart_rate():
+    samples = _pulse_rows(0.0, 20.0, 75.0, 140.0)
+    period = 60.0 / 75.0
+    for row in samples:
+        phase = row["t"] % period
+        if 0.26 <= phase <= 0.32:
+            row["ir"] += 420
+    view = clicked_window_average(
+        samples, started_at=0.0, now=20.0, window=20.0
+    )
+    assert view.bpm == pytest.approx(75.0, abs=4.0)
+    assert view.bpm != pytest.approx(150.0, abs=8.0)
+
+
+def test_clicked_heart_rate_stays_blank_when_beats_are_not_consistent():
+    samples = []
+    for index in range(500):
+        t = index / 25.0
+        # Alternating short and long gaps are not a steady pulse.
+        wobble = 900 * math.sin(2.0 * math.pi * (1.1 if int(t) % 2 == 0 else 2.2) * t)
+        samples.append({
+            "t": t,
+            "bpm": 126.0,
+            "gsr": 400,
+            "ir": 120_000 + wobble,
+            "step": 0,
+        })
+    view = clicked_window_average(
+        samples, started_at=0.0, now=20.0, window=20.0
+    )
+    assert view.bpm is None
+
+
+def test_failed_measure_keeps_the_last_heart_rate_and_skin_response():
+    from app.dashboard.readouts import held_measure
+
+    assert held_measure(None, 71.4) == 71.4
+    assert held_measure(None, 558) == 558
+    assert held_measure(78.9, 71.4) == 78.9
+    assert held_measure(None, None) is None
+
+
+def test_empty_click_window_keeps_the_previous_measure():
+    from app.dashboard.readouts import reading_after_click
+
+    samples = [
+        {"t": 1.0, "bpm": 72, "gsr": 540, "ir": 120_000, "step": 0},
+        {"t": 2.0, "bpm": 74, "gsr": 560, "ir": 120_000, "step": 0},
+    ]
+    heart = reading_after_click(
+        samples, started_at=30.0, now=50.0, window=20.0, field="bpm", previous=71.4
+    )
+    skin = reading_after_click(
+        samples, started_at=40.0, now=50.0, window=10.0, field="gsr", previous=558
+    )
+    assert heart == 71.4
+    assert skin == 558
+
+
+def test_rail_skin_window_does_not_keep_the_previous_reading():
+    from app.dashboard.readouts import reading_after_click
+
+    samples = [
+        {"t": 41.0, "bpm": 72, "gsr": 0, "ir": 120_000, "step": 0},
+        {"t": 45.0, "bpm": 73, "gsr": 0, "ir": 120_000, "step": 0},
+        {"t": 49.0, "bpm": 73, "gsr": 0, "ir": 120_000, "step": 0},
+    ]
+    skin = reading_after_click(
+        samples, started_at=40.0, now=50.0, window=10.0, field="gsr", previous=769
+    )
+    assert skin is None
+
+
+def test_rail_low_skin_response_stays_blank_instead_of_zero():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 0, "ir": 120_000},
+        {"t": 2.0, "bpm": 72, "gsr": 0, "ir": 120_000},
+        {"t": 3.0, "bpm": 71, "gsr": 0, "ir": 120_000},
+    ]
+    view = clicked_window_average(samples, started_at=0.0, now=10.0, window=10.0)
+    assert view.gsr is None
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=None, gsr=558, steps=None, points=()),
+        heart_ready=False,
+        skin_ready=True,
+    )
+    skin = _card(html, "Skin response")
+    assert ">558<" in skin
+    assert ">0<" not in skin
+    assert "—" not in skin
+
+
+def test_rail_high_skin_response_stays_blank():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 4095, "ir": 120_000},
+        {"t": 2.0, "bpm": 72, "gsr": 4080, "ir": 120_000},
+    ]
+    view = clicked_window_average(samples, started_at=0.0, now=10.0, window=10.0)
+    assert view.gsr is None
+
+
+def test_activity_holds_the_first_usable_measure_and_does_not_follow_live_updates():
+    from app.dashboard.readouts import held_activity_measure
+
+    assert held_activity_measure(None, 75.0) == 75.0
+    assert held_activity_measure(75.0, 80.0) == 75.0
+    assert held_activity_measure(312, 400) == 312
+    assert held_activity_measure(None, None) is None
+
+
+def test_empty_first_measure_keeps_waiting_instead_of_going_blank():
+    from app.dashboard.readouts import finish_click_measure
+
+    value, waiting = finish_click_measure(
+        [],
+        started_at=0.0,
+        now=20.0,
+        window=20.0,
+        field="bpm",
+        previous=None,
+    )
+    assert value is None
+    assert waiting == 0.0
+    html = render_trend_graphs(
+        None,
+        heart_waiting=waiting,
+        heart_ready=False,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "—" not in heart
+    assert "Measuring... 0s left" in heart
+
+
+def test_empty_remeasure_keeps_the_last_number_on_the_card():
+    from app.dashboard.readouts import finish_click_measure
+
+    value, waiting = finish_click_measure(
+        [],
+        started_at=30.0,
+        now=50.0,
+        window=20.0,
+        field="bpm",
+        previous=75.0,
+    )
+    assert value == 75.0
+    assert waiting is None
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=value, gsr=None, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert ">75<" in heart
+    assert "—" not in heart
+
+
+def test_ready_measure_cards_do_not_render_a_blank_dash():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=75.0, gsr=312, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=True,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    assert ">75<" in heart
+    assert ">312<" in skin
+    assert "—" not in heart
+    assert "—" not in skin
+
+
+def test_removed_gsr_pads_clear_the_held_skin_reading():
+    from app.dashboard.readouts import held_skin_measure, skin_contact_state
+
+    samples = [
+        {"t": 48.0, "bpm": 72, "gsr": 0, "ir": 120_000, "step": 0},
+        {"t": 49.5, "bpm": 73, "gsr": 8, "ir": 120_000, "step": 0},
+    ]
+    assert skin_contact_state(samples, now=50.0) is False
+    assert held_skin_measure(769, samples, now=50.0) is None
+
+
+def test_skin_card_shows_no_contact_instead_of_a_held_number():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=71.4, gsr=769, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=True,
+        skin_contact=False,
+    )
+    skin = _card(html, "Skin response")
+    assert "769" not in skin
+    assert "No contact" in skin
+    assert "—" not in skin
+
+
+def test_rail_click_does_not_stay_on_measuring_zero():
+    from app.dashboard.readouts import finish_click_measure
+
+    samples = [
+        {"t": 1.0, "bpm": 72, "gsr": 0, "ir": 120_000, "step": 0},
+        {"t": 9.0, "bpm": 73, "gsr": 0, "ir": 120_000, "step": 0},
+    ]
+    value, waiting = finish_click_measure(
+        samples,
+        started_at=0.0,
+        now=10.0,
+        window=10.0,
+        field="gsr",
+        previous=769,
+    )
+    assert value is None
+    assert waiting is None
+
+
+def test_off_wrist_heart_rate_does_not_keep_the_previous_reading():
+    from app.dashboard.readouts import reading_after_click
+
+    samples = [
+        {"t": 31.0, "bpm": 72, "gsr": 540, "ir": 1_800, "step": 0},
+        {"t": 40.0, "bpm": 35, "gsr": 540, "ir": 900, "step": 0},
+        {"t": 49.0, "bpm": 35, "gsr": 540, "ir": 1_200, "step": 0},
+    ]
+    heart = reading_after_click(
+        samples, started_at=30.0, now=50.0, window=20.0, field="bpm", previous=71.4
+    )
+    assert heart is None
+
+
+def test_removed_wrist_clears_the_held_heart_rate():
+    from app.dashboard.readouts import heart_contact_state, held_heart_measure
+
+    samples = [
+        {"t": 48.0, "bpm": 72, "gsr": 540, "ir": 2_000, "step": 0},
+        {"t": 49.5, "bpm": 35, "gsr": 540, "ir": 800, "step": 0},
+    ]
+    assert heart_contact_state(samples, now=50.0) is False
+    assert held_heart_measure(71.4, samples, now=50.0) is None
+
+
+def test_heart_card_shows_no_contact_instead_of_a_held_bpm():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=71.4, gsr=382, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=True,
+        heart_contact=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "71.4" not in heart
+    assert "No contact" in heart
+    assert "—" not in heart
+
+
+def test_off_wrist_click_does_not_stay_on_measuring_zero():
+    from app.dashboard.readouts import finish_click_measure
+
+    samples = [
+        {"t": 1.0, "bpm": 35, "gsr": 540, "ir": 1_500, "step": 0},
+        {"t": 19.0, "bpm": 35, "gsr": 540, "ir": 900, "step": 0},
+    ]
+    value, waiting = finish_click_measure(
+        samples,
+        started_at=0.0,
+        now=20.0,
+        window=20.0,
+        field="bpm",
+        previous=71.4,
+    )
+    assert value is None
+    assert waiting is None
+
+
+def test_skin_response_averages_only_contact_readings():
+    samples = [
+        {"t": 1.0, "bpm": 70, "gsr": 0, "ir": 120_000},
+        {"t": 2.0, "bpm": 72, "gsr": 400, "ir": 120_000},
+        {"t": 3.0, "bpm": 71, "gsr": 420, "ir": 120_000},
+        {"t": 4.0, "bpm": 70, "gsr": 20, "ir": 120_000},
+    ]
+    view = clicked_window_average(samples, started_at=0.0, now=10.0, window=10.0)
+    assert view.gsr == pytest.approx(410.0)

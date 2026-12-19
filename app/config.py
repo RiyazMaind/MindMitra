@@ -12,7 +12,7 @@ VERSION = "0.1"
 
 
 # ── Sensor configuration ────────────────────────────────────────────
-SENSOR_SOURCE = "simulator"  # Options: "simulator", "esp32"
+SENSOR_SOURCE = "ble"  # Options: "simulator", "ble", "esp32"
 
 
 # ── Simulation configuration ────────────────────────────────────────
@@ -225,6 +225,11 @@ ACTIVITY_TRACKING = {
     "step_min_interval_seconds": 0.28,  # cadence cap (~214 steps/min max)
     "movement_min_duration_seconds": 1.5,  # motion must last this long to count
     "movement_gap_seconds": 0.5,     # dips this short don't break the motion streak
+    # Sitting-at-the-same-place timer: a walking bout resets it. Isolated
+    # steps and small sitting movements do not.
+    "walk_steps_to_start": 4,        # steps inside the window = walking started
+    "walk_step_window_seconds": 5.0, # recent-step window used to detect walking
+    "walk_hold_seconds": 2.5,        # keep holding at 0 until walking has stopped
 }
 
 

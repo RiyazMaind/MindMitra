@@ -88,10 +88,10 @@ def test_baseline_scenario_counts_no_steps():
     assert summary.samples == 500
     assert summary.steps == 0
     assert summary.moving is False
-    # Quiet desk time: classified LOW_MOVEMENT, session accrues (~t=1..20).
+    # Quiet desk time: classified LOW_MOVEMENT, sitting accrues the whole feed.
     assert summary.movement_state is MovementState.LOW_MOVEMENT
     assert summary.data_status is DataStatus.OK
-    assert summary.sedentary_seconds == pytest.approx(19.0)
+    assert summary.sedentary_seconds == pytest.approx(20.0)
     assert summary.interval_id == 0
     assert summary.posture_confirmed is False
 
@@ -195,26 +195,26 @@ def test_typing_scenario_never_resets_session():
     assert summary.movement_state is not MovementState.SUSTAINED_ACTIVITY
     assert summary.interval_id == 0  # never reset
     assert summary.moving is False
-    # Session accrues from the first LOW window (t=+5 s) to the end.
-    assert summary.sedentary_seconds == pytest.approx(25.0)
+    # Typing fidgets do not reset sitting time.
+    assert summary.sedentary_seconds == pytest.approx(30.0)
 
 
 def test_brief_wrist_movement_does_not_reset_session():
     """A short wrist spike may read BRIEF_MOVEMENT but never resets the timer."""
     tracker = ActivityTracker(config=FAST)
     _feed(tracker, 1_000.0, 3.0, _still)
-    assert tracker.summary(now=1_003.0).sedentary_seconds == pytest.approx(2.0)
+    assert tracker.summary(now=1_003.0).sedentary_seconds == pytest.approx(3.0)
     # One 0.4 s wrist spike: one ACTIVE window -> BRIEF, then quiet again.
     _feed(tracker, 1_003.0, 1.0, _burst())
     during = tracker.summary(now=1_004.0)
     assert during.movement_state is MovementState.BRIEF_MOVEMENT
     assert during.moving is True
-    assert during.sedentary_seconds == pytest.approx(3.0)  # still accruing
+    assert during.sedentary_seconds == pytest.approx(4.0)  # still accruing
     _feed(tracker, 1_004.0, 4.0, _still)
     summary = tracker.summary(now=1_008.0)
     assert summary.movement_state is MovementState.LOW_MOVEMENT
     assert summary.interval_id == 0  # never reset
-    assert summary.sedentary_seconds == pytest.approx(7.0)  # continuous
+    assert summary.sedentary_seconds == pytest.approx(8.0)  # continuous
     assert summary.steps == 0  # brief motion also never counted as steps
 
 
@@ -222,47 +222,108 @@ def test_stillness_accrues_session():
     tracker = ActivityTracker(config=FAST)
     _feed(tracker, 1_000.0, 4.0, _still)
     summary = tracker.summary(now=1_004.0)
-    assert summary.sedentary_seconds == pytest.approx(3.0)
+    assert summary.sedentary_seconds == pytest.approx(4.0)
     assert summary.moving is False
     assert summary.reminder_fired is False
     assert summary.window is not None
     assert summary.window.coverage >= 0.5
 
 
+def _feed_scenario(tracker, scenario, start, seconds, seed=3):
+    readings = simulate_raw_readings(
+        scenario, duration_seconds=seconds, sampling_rate_hz=RATE, seed=seed
+    )
+    for i, reading in enumerate(readings):
+        tracker.feed(reading, now=start + i / RATE)
+    return start + len(readings) / RATE
+
+
+def test_short_walk_resets_sitting_time_without_waiting_for_long_windows():
+    """A short walk must restart sitting time from 0 on the live window size."""
+    tracker = ActivityTracker()
+    t = _feed_scenario(tracker, "baseline", 1_000.0, 40.0)
+    before = tracker.summary(now=t)
+    assert before.sedentary_seconds is not None
+    assert before.sedentary_seconds >= 5.0
+    t = _feed_scenario(tracker, "walking", t, 12.0)
+    walked = tracker.summary(now=t)
+    assert walked.steps >= 8
+    assert walked.sedentary_seconds == pytest.approx(0.0)
+    assert walked.interval_id == before.interval_id + 1
+
+
+def test_sitting_fidgets_do_not_reset_sitting_time():
+    tracker = ActivityTracker()
+    t = _feed_scenario(tracker, "baseline", 1_000.0, 40.0)
+    before = tracker.summary(now=t)
+    t = _feed_scenario(tracker, "typing", t, 20.0)
+    after = tracker.summary(now=t)
+    assert after.interval_id == before.interval_id
+    assert after.sedentary_seconds > before.sedentary_seconds
+
+
+def test_isolated_steps_while_sitting_do_not_reset_sitting_time():
+    tracker = ActivityTracker()
+    t = _feed_scenario(tracker, "baseline", 1_000.0, 40.0)
+    before = tracker.summary(now=t)
+    # Two separated step-like peaks: too few to be a walking bout.
+    tracker.feed(_reading(0.0), now=t)
+    tracker.feed(_reading(6.0), now=t + 1.6)
+    tracker.feed(_reading(0.0), now=t + 2.0)
+    tracker.feed(_reading(6.0), now=t + 4.0)
+    after = tracker.summary(now=t + 5.0)
+    assert after.steps >= before.steps
+    assert after.interval_id == before.interval_id
+    assert after.sedentary_seconds > before.sedentary_seconds
+
+
+def test_sitting_starts_from_zero_after_walking_stops():
+    tracker = ActivityTracker()
+    t = _feed_scenario(tracker, "baseline", 1_000.0, 40.0)
+    t = _feed_scenario(tracker, "walking", t, 12.0)
+    walked = tracker.summary(now=t)
+    assert walked.sedentary_seconds == pytest.approx(0.0)
+    t = _feed_scenario(tracker, "baseline", t, 8.0)
+    settled = tracker.summary(now=t)
+    assert settled.interval_id == walked.interval_id
+    assert settled.sedentary_seconds is not None
+    assert 1.0 <= settled.sedentary_seconds <= 8.0
+
+
 def test_sustained_activity_starts_new_interval():
     tracker = ActivityTracker(config=FAST)
     _feed(tracker, 1_000.0, 3.0, _still)
-    assert tracker.summary(now=1_003.0).sedentary_seconds == pytest.approx(2.0)
-    _feed(tracker, 1_003.0, 2.0, _oscillate())  # 2 ACTIVE windows -> SUSTAINED
-    moved = tracker.summary(now=1_005.0)
+    assert tracker.summary(now=1_003.0).sedentary_seconds == pytest.approx(3.0)
+    t = _feed_scenario(tracker, "walking", 1_003.0, 4.0)
+    moved = tracker.summary(now=t)
     assert moved.movement_state is MovementState.SUSTAINED_ACTIVITY
     assert moved.moving is True
     assert moved.interval_id == 1
     assert moved.sedentary_seconds == pytest.approx(0.0)  # new interval at 0
-    # Sitting again: after release hysteresis the new interval accrues.
-    _feed(tracker, 1_005.0, 3.0, _still)
-    settled = tracker.summary(now=1_008.0)
+    # Sitting again starts from 0 once walking has stopped.
+    _feed(tracker, t + 3.0, 3.0, _still)
+    settled = tracker.summary(now=t + 6.0)
     assert settled.movement_state is MovementState.LOW_MOVEMENT
     assert settled.interval_id == 1
-    assert settled.sedentary_seconds == pytest.approx(1.0)
+    assert 1.0 <= settled.sedentary_seconds <= 4.0
 
 
 def test_stale_sensor_holds_session_and_resume_continues():
     """Outage holds the timer at the last evidence point; resume adds to it."""
     tracker = ActivityTracker(config=FAST)
-    _feed(tracker, 1_000.0, 4.0, _still)  # session = 3.0 at t=4
+    _feed(tracker, 1_000.0, 4.0, _still)  # session = 4.0 at t=4
     stale = tracker.summary(now=1_014.0)  # 10 s of silence
     assert stale.data_status is DataStatus.STALE
     assert stale.movement_state is MovementState.UNKNOWN
     assert stale.moving is False
-    assert stale.sedentary_seconds == pytest.approx(3.0)  # held, not 13
+    assert stale.sedentary_seconds == pytest.approx(4.0)  # held, not 14
     # Data resumes (gap > stale_after resets window evidence, not the timer).
     _feed(tracker, 1_014.0, 3.0, _still)
     resumed = tracker.summary(now=1_017.0)
     assert resumed.data_status is DataStatus.OK
     assert resumed.movement_state is MovementState.LOW_MOVEMENT
     assert resumed.interval_id == 0
-    assert resumed.sedentary_seconds == pytest.approx(5.0)  # 3 held + 2 new
+    assert resumed.sedentary_seconds == pytest.approx(7.0)  # 4 held + 3 new
 
 
 def test_reminder_fires_once_per_interval():
@@ -277,25 +338,27 @@ def test_reminder_fires_once_per_interval():
     assert tracker.summary(now=1_014.0).reminder_fired is True
     assert tracker.session.reminder_count == 1
     # Stand up and walk: new interval re-arms the reminder.
-    _feed(tracker, 1_014.0, 3.0, _oscillate())
-    reset = tracker.summary(now=1_017.0)
+    t = _feed_scenario(tracker, "walking", 1_014.0, 4.0)
+    reset = tracker.summary(now=t)
     assert reset.movement_state is MovementState.SUSTAINED_ACTIVITY
     assert reset.interval_id == 1
     assert reset.reminder_fired is False
     # Sit again for another full interval: second reminder.
-    _feed(tracker, 1_017.0, 9.0, _still)
-    second = tracker.summary(now=1_026.0)
+    _feed(tracker, t + 3.0, 9.0, _still)
+    second = tracker.summary(now=t + 12.0)
     assert second.reminder_fired is True
     assert second.interval_id == 1
     assert tracker.session.reminder_count == 2
 
 
-def test_unknown_until_first_window_is_not_sitting():
+def test_missing_stream_is_not_sitting_but_live_stillness_counts():
     tracker = ActivityTracker(config=FAST)
-    tracker.feed(_reading(0.0), now=1_000.0)  # one sample: no window yet
+    missing = tracker.summary(now=1_000.0)
+    assert missing.sedentary_seconds is None
+    tracker.feed(_reading(0.0), now=1_000.0)
     summary = tracker.summary(now=1_000.5)
     assert summary.movement_state is MovementState.UNKNOWN
-    assert summary.sedentary_seconds is None  # no claim either way
+    assert summary.sedentary_seconds == pytest.approx(0.5)
     assert summary.moving is False
 
 
@@ -323,10 +386,10 @@ def test_none_accel_magnitude_is_ignored():
     summary = tracker.summary(now=1_003.0)
     assert summary.samples == 4  # the None reads were skipped
     assert summary.steps == 2
-    # Sparse magnitude-only samples never build a movement window, so the
-    # session stays unknown rather than claiming sitting time.
+    # Two isolated steps are not a walking bout, so sitting keeps counting.
     assert summary.movement_state is MovementState.UNKNOWN
-    assert summary.sedentary_seconds is None
+    assert summary.interval_id == 0
+    assert summary.sedentary_seconds == pytest.approx(2.0)
 
 
 def test_reset_clears_state():

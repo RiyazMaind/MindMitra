@@ -5,9 +5,14 @@ HTML; the rules live here so they can be tested without a browser.
 
 A firmware BPM of 0 means no beat was found. It is left out of the
 displayed heart rate, the same way a blank or non-finite value is.
-The number on screen is an unvalidated wrist estimate, not a medical
-heart rate. Step counts are approximate accelerometer edges, not a
-sport-tracker total.
+When the infrared stream actually pulses, the screen uses the median
+beat interval from that pulse, and only when a frequency check agrees.
+The firmware BPM can jump by tens of beats after one missed or doubled
+crossing, and a nearly still wrist can still carry a firmware number
+near 130. A flat infrared level, as in the simulator, still uses the
+BPM field. The number on screen is an unvalidated wrist estimate, not
+a medical heart rate. Step counts are approximate accelerometer edges,
+not a sport-tracker total.
 """
 
 from __future__ import annotations
@@ -16,6 +21,9 @@ import math
 import statistics
 from dataclasses import dataclass
 from typing import Optional, Sequence
+
+import numpy as np
+from scipy.signal import butter, filtfilt, find_peaks, welch
 
 from app.config import QUALITY
 from app.dashboard.activity_tracker import format_duration
@@ -29,8 +37,34 @@ from app.processing.movement import DataStatus, MovementState
 # in the bench capture sits near 90,000–130,000 counts; below 50,000 the
 # optical sensor is not on skin, so that beat is left out too.
 _DISPLAY_SECONDS = 10.0
+_HEART_SECONDS = 20.0
+_SKIN_SECONDS = 10.0
 _DISPLAY_BPM_MIN = 45.0
 _IR_ON_SKIN_MIN = 50_000
+# Simulator infrared is a constant count. A real wrist always jitters,
+# even when the pulse is too weak to trust, so only a flat line uses
+# the BPM field.
+_IR_FLAT_SPAN = 2.0
+_PULSE_BPM_MAX = 180.0
+_PULSE_MIN_INTERVALS = 5
+# Wrist PPG often adds a second bump after the systolic peak. Those
+# extra intervals are dropped; half the intervals still have to remain.
+_PULSE_MIN_KEPT_FRACTION = 0.5
+_PULSE_MIN_SECONDS = 6.0
+_PULSE_FS = 25.0
+_PULSE_BAND_LO_HZ = 0.7
+_PULSE_BAND_HI_HZ = 3.5
+_PULSE_REFRACTORY_SECONDS = 0.35
+_PULSE_IBI_MAD_MAX = 0.08
+_PULSE_SPECTRAL_SHARE = 0.18
+_PULSE_AGREE_BPM = 8.0
+# A sitting wrist pulse on this sensor can land near 27 counts after
+# the bandpass. Noise that invents a beat sits nearer 15, so 22 keeps
+# the noise out and still accepts the weaker real pulse.
+_PULSE_MIN_AC = 22.0
+_IR_MOTION_SPAN = 2500.0
+_DISPLAY_HOLD_SECONDS = 4.0
+_USE_BPM_FIELD = object()
 
 _MOVEMENT_LABELS = {
     MovementState.LOW_MOVEMENT: "Low movement",
@@ -206,47 +240,422 @@ def ten_second_trends(
     )
 
 
-def render_trend_graphs(trends: TenSecondTrends) -> str:
-    """Three graphs: 10-second heart rate, GSR, and steps. No data table."""
+def clicked_window_average(
+    samples: Sequence[dict],
+    started_at: float,
+    now: float,
+    window: float = 10.0,
+    *,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+) -> Optional[TrendPoint]:
+    """Average heart rate and skin response for the 10 seconds after a click.
+
+    Returns None while that window is still open. Samples before the
+    click, and samples after the window, are left out. A window with no
+    usable samples stays blank instead of becoming zero.
+    """
+    start = float(started_at)
+    span = float(window) if float(window) > 0 else _DISPLAY_SECONDS
+    if float(now) < start + span:
+        return None
+    chunk = [
+        row for row in (samples or ())
+        if start <= _sample_time(row) < start + span
+    ]
+    return _bucket(chunk, bpm_min=bpm_min, bpm_max=bpm_max)
+
+
+def held_measure(current, previous):
+    """Keep the last usable measure when the new window has none."""
+    return previous if current is None else current
+
+
+def skin_contact_state(
+    samples: Sequence[dict],
+    now: float,
+    lookback: float = 2.0,
+) -> Optional[bool]:
+    """Whether the latest skin samples show pad contact.
+
+    True means at least one recent count is a usable skin reading.
+    False means recent samples arrived and every one is a rail or
+    missing pad. None means no recent samples, so contact is unknown.
+    """
+    end = float(now)
+    start = end - float(lookback)
+    recent = [
+        row for row in (samples or ())
+        if start <= _sample_time(row) <= end
+    ]
+    if not recent:
+        return None
+    if any(_valid_gsr(row.get("gsr")) is not None for row in recent):
+        return True
+    return False
+
+
+def held_skin_measure(previous, samples: Sequence[dict], now: float):
+    """Drop a held skin reading once the pads are no longer in contact."""
+    if skin_contact_state(samples, now) is False:
+        return None
+    return previous
+
+
+def _on_skin_ir(value) -> Optional[bool]:
+    """True when infrared shows the optical sensor is on skin."""
+    level = _finite_ir(value)
+    if level is None:
+        return None
+    return level >= _IR_ON_SKIN_MIN
+
+
+def heart_contact_state(
+    samples: Sequence[dict],
+    now: float,
+    lookback: float = 2.0,
+) -> Optional[bool]:
+    """Whether the latest infrared samples show wrist contact.
+
+    True means at least one recent count is on skin. False means recent
+    samples arrived and every infrared level is below the on-skin floor.
+    None means no recent infrared, so contact is unknown.
+    """
+    end = float(now)
+    start = end - float(lookback)
+    recent = [
+        row for row in (samples or ())
+        if start <= _sample_time(row) <= end
+    ]
+    flags = [_on_skin_ir(row.get("ir")) for row in recent]
+    known = [flag for flag in flags if flag is not None]
+    if not known:
+        return None
+    if any(known):
+        return True
+    return False
+
+
+def held_heart_measure(previous, samples: Sequence[dict], now: float):
+    """Drop a held heart rate once the wrist sensor is no longer on skin."""
+    if heart_contact_state(samples, now) is False:
+        return None
+    return previous
+
+
+def held_activity_measure(previous, current):
+    """Keep the measure already on screen while an activity is running.
+
+    The first usable value is kept when the card is still empty. Later
+    live values do not replace it.
+    """
+    return previous if previous is not None else current
+
+
+def reading_after_click(
+    samples: Sequence[dict],
+    started_at: float,
+    now: float,
+    window: float,
+    field: str,
+    previous=None,
+    *,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+):
+    """Finished click reading, or the last usable measure if this window has none.
+
+    The click window is tried first. If that window has no usable heart
+    rate or skin response, the latest live window is tried, then the
+    previous reading is kept so the card does not go blank.
+    """
+    average = clicked_window_average(
+        samples,
+        started_at,
+        now,
+        window=window,
+        bpm_min=bpm_min,
+        bpm_max=bpm_max,
+    )
+    value = None if average is None else getattr(average, field)
+    if field == "gsr" and skin_contact_state(samples, now) is False:
+        return None
+    if field == "bpm" and heart_contact_state(samples, now) is False:
+        return None
+    if value is None:
+        rolled = live_rolling_average(
+            samples,
+            now,
+            window=window,
+            bpm_min=bpm_min,
+            bpm_max=bpm_max,
+        )
+        value = getattr(rolled, field)
+    if field == "gsr" and skin_contact_state(samples, now) is False:
+        return None
+    if field == "bpm" and heart_contact_state(samples, now) is False:
+        return None
+    return held_measure(value, previous)
+
+
+def finish_click_measure(
+    samples: Sequence[dict],
+    started_at: float,
+    now: float,
+    window: float,
+    field: str,
+    previous=None,
+    *,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+):
+    """Settle a click window on a number, or keep waiting.
+
+    Returns ``(value, waiting)``. ``waiting`` is the seconds left while
+    the window is open, or 0 while a finished window still has no usable
+    number and no previous measure. A usable number, or the last usable
+    measure, settles the card so it does not go blank.
+    """
+    start = float(started_at)
+    span = float(window) if float(window) > 0 else _DISPLAY_SECONDS
+    left = span - (float(now) - start)
+    if left > 0:
+        return previous, left
+    value = reading_after_click(
+        samples,
+        start,
+        now,
+        span,
+        field,
+        previous=previous,
+        bpm_min=bpm_min,
+        bpm_max=bpm_max,
+    )
+    if field == "gsr" and skin_contact_state(samples, now) is False:
+        return None, None
+    if field == "bpm" and heart_contact_state(samples, now) is False:
+        return None, None
+    if value is None:
+        return None, 0.0
+    return value, None
+
+
+def live_rolling_average(
+    samples: Sequence[dict],
+    now: float,
+    window: float = 10.0,
+    *,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+) -> TrendPoint:
+    """Average heart rate and skin response over the latest live window.
+
+    Used while an activity is running, so the cards can update without a
+    click. Samples older than the window are left out. A window with no
+    usable beat stays blank instead of becoming zero.
+    """
+    span = float(window) if float(window) > 0 else _DISPLAY_SECONDS
+    end = float(now)
+    start = end - span
+    chunk = [
+        row for row in (samples or ())
+        if start <= _sample_time(row) <= end
+    ]
+    return _bucket(chunk, bpm_min=bpm_min, bpm_max=bpm_max)
+
+
+def held_display_bpm(
+    current: Optional[float],
+    previous: Optional[float],
+    previous_at: Optional[float],
+    now: float,
+    hold: float = _DISPLAY_HOLD_SECONDS,
+) -> Optional[float]:
+    """Keep the last pulse reading through a short blank gap.
+
+    A missing beat stays blank once the hold expires. The hold does not
+    invent a first reading.
+    """
+    if current is not None:
+        return float(current)
+    if previous is None or previous_at is None:
+        return None
+    if float(now) - float(previous_at) <= float(hold):
+        return float(previous)
+    return None
+
+
+def live_step_count(activity) -> Optional[int]:
+    """Running step total while the sensor stream is live.
+
+    Missing or stale data stays blank. A live stream with no steps yet
+    is zero, not blank.
+    """
+    if activity is None or activity.data_status is not DataStatus.OK:
+        return None
+    return int(activity.steps)
+
+
+def live_sitting_seconds(activity) -> Optional[float]:
+    """Seconds at the same place while the sensor stream is live.
+
+    Unknown or missing data stays blank. The timer resets after
+    confirmed walking, so a live zero means a new stretch has started.
+    """
+    if activity is None or activity.data_status is not DataStatus.OK:
+        return None
+    if activity.sedentary_seconds is None:
+        return None
+    return float(activity.sedentary_seconds)
+
+
+def render_trend_graphs(
+    trends: Optional[TenSecondTrends],
+    *,
+    steps: Optional[int] = None,
+    sitting_seconds: Optional[float] = None,
+    heart_waiting: Optional[float] = None,
+    skin_waiting: Optional[float] = None,
+    heart_ready: Optional[bool] = None,
+    skin_ready: Optional[bool] = None,
+    monitoring: bool = False,
+    skin_contact: Optional[bool] = None,
+    heart_contact: Optional[bool] = None,
+) -> str:
+    """Heart rate and skin response after a click, plus walked steps and sitting time."""
+    if heart_ready is None:
+        heart_ready = trends is not None and not monitoring
+    if skin_ready is None:
+        skin_ready = trends is not None and not monitoring
+    if monitoring:
+        heart_waiting = None
+        skin_waiting = None
+        # Live averages stay off the cards. A finished measure stays up.
+        if not heart_ready:
+            heart_ready = False
+        if not skin_ready:
+            skin_ready = False
+    heart_value = None if trends is None else trends.bpm
+    skin_value = None if trends is None else trends.gsr
+    if heart_contact is False:
+        heart_ready = False
+        heart_value = None
+    if skin_contact is False:
+        skin_ready = False
+        skin_value = None
+    heart_count = _waiting_count(heart_waiting)
+    skin_count = _waiting_count(skin_waiting)
+    heart_display = (
+        heart_count if heart_count is not None else (
+            "No contact" if heart_contact is False else (
+                "—" if not heart_ready or heart_value is None else format_bpm(heart_value)
+            )
+        )
+    )
+    heart_detail = (
+        "Wrist sensor is not reading."
+        if heart_contact is False and heart_count is None
+        else _reading_detail(
+            heart_ready,
+            heart_waiting,
+            monitoring=monitoring,
+            seconds=_HEART_SECONDS,
+        )
+    )
+    skin_display = (
+        skin_count if skin_count is not None else (
+            "No contact" if skin_contact is False else (
+                "—" if not skin_ready or skin_value is None else _format_gsr(skin_value)
+            )
+        )
+    )
+    skin_detail = (
+        "Finger pads are not reading."
+        if skin_contact is False and skin_count is None
+        else _reading_detail(
+            skin_ready,
+            skin_waiting,
+            monitoring=monitoring,
+            seconds=_SKIN_SECONDS,
+        )
+    )
     return (
         "<div class=\"mm-boards mm-trends\">"
-        + _trend_card(
+        + _reading_card(
             "Heart rate",
             "mm-hr",
-            format_bpm(trends.bpm),
-            "bpm",
-            "10-second average",
-            [point.bpm for point in trends.points],
-            "Unvalidated wrist estimate, not a medical heart rate. "
-            "The number is the average of the last finished 10 seconds "
-            "and stays still while the next 10 seconds are collected. "
-            "A sensor that is not on skin shows no beat.",
-            min_span=40.0,
+            heart_display,
+            "s" if heart_count is not None else ("" if heart_contact is False else "bpm"),
+            heart_detail,
+            "Wrist estimate from the last usable reading.",
         )
-        + _trend_card(
-            "GSR",
+        + _reading_card(
+            "Skin response",
             "mm-gsr",
-            _format_gsr(trends.gsr),
-            "ADC",
-            "10-second average",
-            [point.gsr for point in trends.points],
-            "The number is the average sensor count of the last finished "
-            "10 seconds. The scale stays wide so contact noise stays small.",
-            min_span=400.0,
+            skin_display,
+            "s" if skin_count is not None else "",
+            skin_detail,
+            "Sensor level from the last usable reading.",
         )
-        + _trend_card(
-            "Steps",
-            "mm-steps",
-            "—" if trends.steps is None else str(int(trends.steps)),
-            "in 10 s",
-            "10-second count",
-            [None if point.steps is None else float(point.steps) for point in trends.points],
-            "Steps counted in each finished 10-second block. Approximate, not a sport tracker.",
-            min_span=10.0,
-        )
-        + _STYLE
+        + _steps_count_card(steps, sitting_seconds)
+        + _CARD_STYLE
         + _TREND_STYLE
         + "</div>"
+    )
+
+
+def _waiting_count(waiting: Optional[float]) -> Optional[str]:
+    """Seconds left on a click window. None means that card is not measuring."""
+    if waiting is None:
+        return None
+    return str(max(0, int(round(float(waiting)))))
+
+
+def _reading_detail(
+    ready: bool,
+    waiting: Optional[float],
+    *,
+    monitoring: bool = False,
+    seconds: float = _DISPLAY_SECONDS,
+) -> str:
+    if monitoring:
+        return "Collected during this activity."
+    if waiting is not None:
+        left = _waiting_count(waiting)
+        return f"Measuring... {left}s left"
+    span = int(round(float(seconds)))
+    if ready:
+        return f"{span}-second average"
+    return f"Click the button, then wait {span} seconds."
+
+
+def _reading_card(title, css, value, unit, detail, note) -> str:
+    return (
+        f"<section class=\"mm-card {css}\">"
+        f"<header><span class=\"mm-kicker\">{title}</span></header>"
+        f"<div class=\"mm-value\"><span class=\"mm-num\">{value}</span>"
+        f"<span class=\"mm-unit\">{unit}</span></div>"
+        f"<p class=\"mm-sub\">{detail}</p>"
+        f"<p class=\"mm-note\">{note}</p>"
+        "</section>"
+    )
+
+
+def _steps_count_card(
+    steps: Optional[int],
+    sitting_seconds: Optional[float] = None,
+) -> str:
+    walked = "—" if steps is None else str(int(steps))
+    sitting = "—" if sitting_seconds is None else format_duration(sitting_seconds)
+    return (
+        "<section class=\"mm-card mm-steps\">"
+        "<header><span class=\"mm-kicker\">Steps</span></header>"
+        f"<div class=\"mm-value\"><span class=\"mm-num\">{walked}</span>"
+        "<span class=\"mm-unit\">walked</span></div>"
+        "<div class=\"mm-value mm-sit\">"
+        f"<span class=\"mm-num\">{sitting}</span>"
+        "<span class=\"mm-unit\">sitting at the same place</span></div>"
+        "</section>"
     )
 
 
@@ -261,6 +670,11 @@ def _sample_time(row: dict) -> float:
 
 
 def _valid_gsr(value) -> Optional[float]:
+    """A skin-response count the screen may average.
+
+    The wearable reports a disconnected or saturated pad as an ADC rail.
+    Those counts stay blank. They are not shown as zero.
+    """
     if value is None or value == "":
         return None
     try:
@@ -269,24 +683,20 @@ def _valid_gsr(value) -> Optional[float]:
         return None
     if not math.isfinite(gsr):
         return None
+    margin = float(QUALITY["gsr_rail_margin"])
+    if gsr <= float(QUALITY["gsr_adc_min"]) + margin:
+        return None
+    if gsr >= float(QUALITY["gsr_adc_max"]) - margin:
+        return None
     return gsr
 
 
 def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPoint:
     if not chunk:
         return TrendPoint(None, None, None)
-    beats = []
     conductances = []
     steps = 0
     for row in chunk:
-        bpm = accepted_bpm(
-            row.get("bpm"),
-            ir=row.get("ir"),
-            bpm_min=bpm_min,
-            bpm_max=bpm_max,
-        )
-        if bpm is not None:
-            beats.append(bpm)
         gsr = _valid_gsr(row.get("gsr"))
         if gsr is not None:
             conductances.append(gsr)
@@ -297,10 +707,196 @@ def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPo
         if step > 0:
             steps += step
     return TrendPoint(
-        None if not beats else float(statistics.mean(beats)),
+        window_heart_rate(chunk, bpm_min=bpm_min, bpm_max=bpm_max),
         None if not conductances else float(statistics.mean(conductances)),
         steps,
     )
+
+
+def window_heart_rate(
+    chunk: Sequence[dict],
+    *,
+    bpm_min: float = QUALITY["bpm_min"],
+    bpm_max: float = QUALITY["bpm_max"],
+    firmware: str = "mean",
+) -> Optional[float]:
+    """Heart rate for one window: pulse timing, or the BPM field if IR is flat.
+
+    A real wrist waveform never falls back to the firmware BPM. That
+    number can sit near 130 while the infrared pulse is missing, which
+    is what made the card jump. Missing or inconsistent beats stay blank.
+    """
+    beats = []
+    for row in chunk or ():
+        bpm = accepted_bpm(
+            row.get("bpm") if isinstance(row, dict) else None,
+            ir=row.get("ir") if isinstance(row, dict) else None,
+            bpm_min=bpm_min,
+            bpm_max=bpm_max,
+        )
+        if bpm is None and not isinstance(row, dict):
+            bpm = accepted_bpm(
+                getattr(row, "bpm", None),
+                ir=getattr(row, "ir", None),
+                bpm_min=bpm_min,
+                bpm_max=bpm_max,
+            )
+        if bpm is not None:
+            beats.append(bpm)
+    pulse = _pulse_bpm(chunk)
+    if pulse is _USE_BPM_FIELD:
+        if not beats:
+            return None
+        if firmware == "median":
+            return float(statistics.median(beats))
+        return float(statistics.mean(beats))
+    return pulse
+
+
+def _pulse_bpm(chunk: Sequence[dict]):
+    """Median pulse rate from infrared, or a flag to use the BPM field.
+
+    Heart rate is 60 divided by the median interval between systolic
+    peaks, after a 0.7-3.5 Hz bandpass. A frequency-domain check must
+    agree, and intervals far from the median are dropped so a dicrotic
+    notch or a motion spike cannot double the rate. Returns
+    ``_USE_BPM_FIELD`` when infrared is missing or flat. Returns None
+    when a waveform is present but too few consistent beats remain.
+    """
+    series = []
+    for row in chunk or ():
+        ir = _finite_ir(row.get("ir"))
+        if ir is None or ir < _IR_ON_SKIN_MIN:
+            continue
+        series.append((_sample_time(row), ir))
+    if len(series) < 8:
+        return _USE_BPM_FIELD
+    series.sort(key=lambda item: item[0])
+    levels = [ir for _, ir in series]
+    if max(levels) - min(levels) <= _IR_FLAT_SPAN:
+        return _USE_BPM_FIELD
+
+    times = np.array([item[0] for item in series], dtype=float)
+    raw = np.array(levels, dtype=float)
+    if float(times[-1] - times[0]) < _PULSE_MIN_SECONDS:
+        return None
+    grid, wave = _resample_pulse(times, raw)
+    if wave is None:
+        return None
+    filtered = _bandpass_pulse(wave, _PULSE_FS)
+    if filtered is None:
+        return None
+    ac = float(np.percentile(filtered, 90) - np.percentile(filtered, 10))
+    if ac < _PULSE_MIN_AC:
+        return None
+
+    timed = _ibi_heart_rate(filtered, _PULSE_FS)
+    spectral, share = _spectral_heart_rate(filtered, _PULSE_FS)
+    if timed is None or spectral is None:
+        return None
+    agree = _PULSE_AGREE_BPM
+    share_min = _PULSE_SPECTRAL_SHARE
+    if max(levels) - min(levels) > _IR_MOTION_SPAN:
+        agree = 5.0
+        share_min = 0.22
+    if share < share_min or abs(timed - spectral) > agree:
+        return None
+    if timed < _DISPLAY_BPM_MIN or timed > _PULSE_BPM_MAX:
+        return None
+    return float(timed)
+
+
+def _resample_pulse(times: np.ndarray, values: np.ndarray):
+    """Even 25 Hz samples. A long gap means the beat timing is not usable."""
+    if len(times) < 8:
+        return None, None
+    gaps = np.diff(times)
+    gaps = gaps[gaps > 0]
+    if len(gaps) == 0:
+        return None, None
+    if float(np.max(gaps)) > 0.45:
+        return None, None
+    start = float(times[0])
+    end = float(times[-1])
+    grid = np.arange(start, end, 1.0 / _PULSE_FS)
+    if len(grid) < int(_PULSE_FS * _PULSE_MIN_SECONDS):
+        return None, None
+    return grid, np.interp(grid, times, values)
+
+
+def _bandpass_pulse(wave: np.ndarray, fs: float) -> Optional[np.ndarray]:
+    nyquist = 0.5 * fs
+    low = _PULSE_BAND_LO_HZ / nyquist
+    high = min(_PULSE_BAND_HI_HZ / nyquist, 0.99)
+    if low <= 0 or high <= low or len(wave) < 18:
+        return None
+    b, a = butter(2, [low, high], btype="band")
+    try:
+        return filtfilt(b, a, wave)
+    except ValueError:
+        return None
+
+
+def _ibi_heart_rate(wave: np.ndarray, fs: float) -> Optional[float]:
+    """Median inter-beat interval, trying both infrared polarities."""
+    best = None
+    distance = max(1, int(round(_PULSE_REFRACTORY_SECONDS * fs)))
+    for sign in (1.0, -1.0):
+        signal = sign * wave
+        span = float(np.percentile(signal, 90) - np.percentile(signal, 10))
+        prominence = max(0.2 * span, 1e-6)
+        peaks, _props = find_peaks(signal, distance=distance, prominence=prominence)
+        if len(peaks) < _PULSE_MIN_INTERVALS + 1:
+            continue
+        intervals = np.diff(peaks) / fs
+        intervals = intervals[(intervals >= 0.33) & (intervals <= 1.33)]
+        if len(intervals) < _PULSE_MIN_INTERVALS:
+            continue
+        median = float(np.median(intervals))
+        # Drop the dicrotic notch and other half-interval doubles.
+        kept = intervals[(intervals >= 0.75 * median) & (intervals <= 1.25 * median)]
+        if (
+            len(kept) < _PULSE_MIN_INTERVALS
+            or len(kept) / len(intervals) < _PULSE_MIN_KEPT_FRACTION
+        ):
+            continue
+        centre = float(np.median(kept))
+        mad = float(np.median(np.abs(kept - centre)))
+        if mad > _PULSE_IBI_MAD_MAX or centre <= 0:
+            continue
+        rate = 60.0 / centre
+        score = (len(kept), -mad)
+        if best is None or score > best[0]:
+            best = (score, rate)
+    return None if best is None else float(best[1])
+
+
+def _spectral_heart_rate(wave: np.ndarray, fs: float):
+    nper = min(len(wave), int(fs * 8))
+    if nper < int(fs * 4):
+        return None, 0.0
+    freqs, psd = welch(wave, fs=fs, nperseg=nper)
+    band = (freqs >= (_DISPLAY_BPM_MIN / 60.0)) & (freqs <= (_PULSE_BPM_MAX / 60.0))
+    if not np.any(band):
+        return None, 0.0
+    band_f = freqs[band]
+    band_p = psd[band]
+    index = int(np.argmax(band_p))
+    total = float(np.sum(band_p)) + 1e-12
+    share = float(band_p[index]) / total
+    return float(band_f[index] * 60.0), share
+
+
+def _finite_ir(value) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        level = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(level):
+        return None
+    return level
 
 
 def _format_gsr(value: Optional[float]) -> str:
@@ -318,7 +914,7 @@ def _trend_card(title, css, value, unit, detail, series, note, *, min_span: floa
         f"<span class=\"mm-unit\">{unit}</span></div>"
         f"<p class=\"mm-sub\">{detail}</p>"
         f"{_bars(series, min_span=min_span)}"
-        f"<p class=\"mm-note\">{note} Each bar is one finished 10 seconds, oldest to newest.</p>"
+        f"<p class=\"mm-note\">{note}</p>"
         "</section>"
     )
 
@@ -359,7 +955,8 @@ def render_dashboards(heart: HeartRateReadout, steps: StepsReadout) -> str:
         "<div class=\"mm-boards\">"
         + _heart_card(heart)
         + _steps_card(steps)
-        + _STYLE
+        + _CARD_STYLE
+        + _GRAPH_STYLE
         + "</div>"
     )
 
@@ -523,21 +1120,21 @@ def _downsample(values: list, limit: int) -> list:
     return [values[index] for index in sorted(indexes)]
 
 
-_STYLE = """
+_CARD_STYLE = """
 <style>
 .mm-boards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 4px 0 12px;
-  color: #1c2430;
-  font-family: "Segoe UI", sans-serif;
+  gap: 14px;
+  margin: 8px 0 18px;
+  color: #1b2c29;
+  font-family: "Nunito Sans", "Segoe UI", sans-serif;
 }
 .mm-card {
-  background: #f6f3ee;
-  border: 1px solid #e3dbd0;
-  border-radius: 18px;
-  padding: 16px 18px 12px;
+  background: #f4f7f5;
+  border: 1px solid #d3dfda;
+  border-radius: 20px;
+  padding: 16px 18px 14px;
 }
 .mm-card header {
   display: flex;
@@ -545,18 +1142,18 @@ _STYLE = """
   align-items: center;
 }
 .mm-kicker {
-  font-size: 13px;
-  font-weight: 650;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #5c6570;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #1b2c29;
 }
 .mm-badge {
   font-size: 12px;
   border-radius: 999px;
   padding: 3px 8px;
-  background: #efe6da;
-  color: #6a5644;
+  background: #dce8e3;
+  color: #2c4a44;
 }
 .mm-live { background: #dceee6; color: #1d6b45; }
 .mm-wait { background: #f3e4c8; color: #8a5a12; }
@@ -567,37 +1164,19 @@ _STYLE = """
   margin-top: 8px;
 }
 .mm-num {
-  font-size: 64px;
+  font-size: 52px;
   line-height: 0.95;
-  font-weight: 650;
+  font-weight: 700;
   letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
 }
-.mm-hr .mm-num { color: #0f6e6b; }
-.mm-steps .mm-num { color: #9a4d2f; }
+.mm-hr .mm-num { color: #0d6e64; }
+.mm-steps .mm-num { color: #8d4e38; }
 .mm-unit, .mm-sub, .mm-pace, .mm-note, .mm-empty {
-  color: #5c6570;
+  color: #4d635e;
 }
 .mm-unit { font-size: 16px; }
 .mm-sub, .mm-pace { margin: 4px 0 8px; font-size: 14px; }
-.mm-spark {
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  width: 100%;
-  height: 78px;
-  padding: 8px;
-  box-sizing: border-box;
-  background: #fffdf9;
-  border-radius: 12px;
-}
-.mm-bar {
-  flex: 1 1 0;
-  min-width: 2px;
-  background: #0f6e6b;
-  border-radius: 2px 2px 0 0;
-  opacity: 0.85;
-}
-.mm-bar:last-child { opacity: 1; }
 .mm-stats {
   display: flex;
   gap: 18px;
@@ -615,13 +1194,10 @@ _STYLE = """
 .mm-fill { height: 100%; background: #c46a45; }
 .mm-reminder { margin: 8px 0 0; color: #8a5a12; font-size: 14px; }
 .mm-note { margin: 10px 0 0; font-size: 12px; line-height: 1.4; }
-.mm-gsr .mm-num { color: #315f8a; }
-.mm-gap {
-  flex: 1 1 0;
-  min-width: 2px;
-  height: 8%;
-  background: transparent;
-}
+.mm-gsr .mm-num { color: #3a5568; }
+.mm-sit { margin-top: 12px; }
+.mm-sit .mm-num { font-size: 32px; color: #8d4e38; }
+.mm-sit .mm-unit { font-size: 14px; }
 @media (max-width: 680px) {
   .mm-boards { grid-template-columns: 1fr; }
   .mm-num { font-size: 52px; }
@@ -629,12 +1205,39 @@ _STYLE = """
 </style>
 """
 
+_GRAPH_STYLE = """
+<style>
+.mm-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 78px;
+  padding: 8px;
+  box-sizing: border-box;
+  background: #e7eeea;
+  border-radius: 12px;
+}
+.mm-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  background: #0d6e64;
+  border-radius: 2px 2px 0 0;
+  opacity: 0.85;
+}
+.mm-bar:last-child { opacity: 1; }
+.mm-gap {
+  flex: 1 1 0;
+  min-width: 2px;
+  height: 8%;
+  background: transparent;
+}
+</style>
+"""
+
 _TREND_STYLE = """
 <style>
 .mm-boards.mm-trends { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.mm-trends .mm-spark { height: 120px; }
-.mm-gsr .mm-bar { background: #315f8a; }
-.mm-steps .mm-bar { background: #9a4d2f; }
 @media (max-width: 980px) {
   .mm-boards.mm-trends { grid-template-columns: 1fr; }
 }
