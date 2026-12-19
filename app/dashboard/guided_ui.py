@@ -292,7 +292,7 @@ def _render_select(
         "I agree to take part in the consented pilot",
         help=(
             "On the simulator this box does not save anything. "
-            "A pilot session needs Serial (ESP32) and reads the wrist device."
+            "A pilot session needs Wireless (BLE) or Serial (ESP32) and reads the wrist device."
             if not uses_device
             else (
                 "Records consent as granted for this pseudonymous id. "

@@ -16,6 +16,7 @@ from app.sensors.capture import (
     CaptureError,
     CaptureResult,
     CaptureSource,
+    BleCapture,
     SerialCapture,
     SimulatorCapture,
     capture_readings,
@@ -29,6 +30,7 @@ from app.sensors.parser import (
     parse_line,
 )
 from app.sensors.sources import (
+    BleSource,
     FileSource,
     IterableSource,
     ReadingSource,
@@ -56,6 +58,7 @@ __all__ = [
     "CaptureError",
     "CaptureResult",
     "CaptureSource",
+    "BleCapture",
     "SerialCapture",
     "SimulatorCapture",
     "capture_readings",
@@ -68,6 +71,7 @@ __all__ = [
     "RawReading",
     "parse_line",
     # sources
+    "BleSource",
     "FileSource",
     "IterableSource",
     "ReadingSource",

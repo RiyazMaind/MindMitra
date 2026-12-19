@@ -22,7 +22,7 @@ from typing import Optional, Sequence
 
 from app.config import ESP32, INGESTION
 from app.sensors.collector import IngestionCollector, SessionSummary, new_session_id
-from app.sensors.sources import FileSource, ReadingSource, SerialSource
+from app.sensors.sources import BleSource, FileSource, ReadingSource, SerialSource
 from app.sensors.storage import RawCsvStore
 
 
@@ -33,7 +33,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--source",
-        choices=["serial", "file"],
+        choices=["serial", "ble", "file"],
         default="serial",
         help="Where to read from (default: serial).",
     )
@@ -80,6 +80,8 @@ def _build_source(args: argparse.Namespace) -> ReadingSource:
         if not args.path:
             raise SystemExit("--file is required when --source file")
         return FileSource(args.path)
+    if args.source == "ble":
+        return BleSource(timeout=ESP32["timeout"])
     return SerialSource(args.port, baud_rate=args.baud, timeout=ESP32["timeout"])
 
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator, Optional, Protocol
 
-from app.sensors.capture import CaptureSource, SerialCapture
+from app.sensors.capture import BleCapture, CaptureSource, SerialCapture
 
 
 class PortGate(Protocol):
@@ -32,7 +32,8 @@ class WindowSourceChanged(Exception):
         if started_on_device:
             message = (
                 "This session started on the wrist device. "
-                "Choose Serial (ESP32) in the sidebar before logging the result."
+                "Choose Wireless (BLE) or Serial (ESP32) in the sidebar "
+                "before logging the result."
             )
         else:
             message = (
@@ -50,14 +51,17 @@ def guided_device_window(
     baud_rate: int,
     gate: Optional[PortGate] = None,
 ) -> Iterator[Optional[CaptureSource]]:
-    """Yield a device capture for a serial choice, or None for the simulator."""
-    if choice != "serial":
+    """Yield a device capture for a serial or BLE choice, or None for the simulator."""
+    if choice not in ("serial", "ble"):
         yield None
         return
     if gate is not None:
         gate.pause()
     try:
-        yield SerialCapture(port, baud_rate=baud_rate)
+        if choice == "ble":
+            yield BleCapture()
+        else:
+            yield SerialCapture(port, baud_rate=baud_rate)
     finally:
         if gate is not None:
             gate.resume()

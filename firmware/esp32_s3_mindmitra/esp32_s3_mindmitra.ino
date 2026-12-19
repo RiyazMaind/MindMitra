@@ -3,8 +3,8 @@
  * ============================
  *
  * Streams one combined CSV record per sample over USB serial at 115200
- * baud, in the exact 11-field order defined by docs/DATA_CONTRACT.md and
- * app/sensors/contract.py:
+ * baud and over Bluetooth Low Energy, in the exact 11-field order defined
+ * by docs/DATA_CONTRACT.md and app/sensors/contract.py:
  *
  *   time_ms,ir,bpm,gsr_adc,ax,ay,az,gx,gy,gz,accel_magnitude
  *
@@ -34,6 +34,7 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "link.h"
 #include "max30102_sensor.h"
 #include "mpu6050_sensor.h"
 #include "gsr_sensor.h"
@@ -75,16 +76,16 @@ void fmt_float(char* out, size_t n, float value, uint8_t digits) {
 }
 
 void emit_identity() {
-  Serial.printf("# firmware=%s contract=%s device=%s baud=%u sample_hz=%u\n",
-                MINDMITRA_FIRMWARE_VERSION, MINDMITRA_CONTRACT_VERSION,
-                MINDMITRA_DEVICE_NAME, (unsigned)SERIAL_BAUD,
-                (unsigned)SAMPLE_RATE_HZ);
+  mm_link_printf("# firmware=%s contract=%s device=%s baud=%u sample_hz=%u\n",
+                 MINDMITRA_FIRMWARE_VERSION, MINDMITRA_CONTRACT_VERSION,
+                 MINDMITRA_DEVICE_NAME, (unsigned)SERIAL_BAUD,
+                 (unsigned)SAMPLE_RATE_HZ);
 }
 
 void emit_sensor_status() {
-  Serial.printf("# sensor max30102=%s mpu6050=%s whoami=0x%02X gsr=ok\n",
-                g_ppg.status(), g_motion.status(),
-                (unsigned)g_motion.whoAmI());
+  mm_link_printf("# sensor max30102=%s mpu6050=%s whoami=0x%02X gsr=ok\n",
+                 g_ppg.status(), g_motion.status(),
+                 (unsigned)g_motion.whoAmI());
 }
 
 // Dump the MAX30102 config/FIFO/interrupt registers.  Called at boot, on
@@ -96,7 +97,7 @@ void emit_sensor_status() {
 void emit_ppg_registers() {
   Max30102Registers r;
   g_ppg.readRegisters(r);
-  Serial.printf(
+  mm_link_printf(
       "# max30102 regs mode=0x%02X fifocfg=0x%02X red=0x%02X ir=0x%02X "
       "wr=%u rd=%u ovf=%u int1=0x%02X int2=0x%02X i2c_err=%lu lost=%lu "
       "reinits=%lu\n",
@@ -159,7 +160,7 @@ void emit_sample(uint32_t now) {
   const float bpm = g_bpm.update(ir, now);
 
   if (!g_header_sent) {
-    Serial.println(F(MINDMITRA_CSV_HEADER));
+    mm_link_println(MINDMITRA_CSV_HEADER);
     g_header_sent = true;
   }
 
@@ -178,7 +179,7 @@ void emit_sample(uint32_t now) {
   snprintf(row, sizeof(row), "%lu,%lu,%s,%d,%s,%s,%s,%s,%s,%s,%s",
            (unsigned long)now, (unsigned long)ir, bpm_s, gsr_adc,
            ax_s, ay_s, az_s, gx_s, gy_s, gz_s, mag_s);
-  Serial.println(row);
+  mm_link_println(row);
   ++g_rows_emitted;
 }
 
@@ -186,7 +187,11 @@ void emit_sample(uint32_t now) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
+  // USB CDC write blocks when nobody is reading the COM port. That stalls
+  // the 25 Hz loop and starves the Bluetooth stream. Drop USB bytes instead.
+  Serial.setTxTimeoutMs(0);
   delay(300);  // let USB CDC enumerate before the first diagnostics
+  mm_link_begin();
 
   mm_diag::info("boot");
   emit_identity();
@@ -217,6 +222,7 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   ++g_loop_count;
+  mm_link_poll();
 
   if ((int32_t)(now - g_next_hb_ms) >= 0) {
     g_next_hb_ms = now + 1000;
@@ -224,7 +230,7 @@ void loop() {
     g_hb_loops = g_loop_count;
     const uint32_t drows = g_rows_emitted - g_hb_rows;
     g_hb_rows = g_rows_emitted;
-    Serial.printf("# hb loops/s=%lu rows/s=%lu avail=%d amp=%.1f beats=%lu streaming=%d\n",
+    mm_link_printf("# hb loops/s=%lu rows/s=%lu avail=%d amp=%.1f beats=%lu streaming=%d\n",
                   (unsigned long)dloops, (unsigned long)drows,
                   g_ppg.available(), (double)g_bpm.amplitude(),
                   (unsigned long)g_bpm.beats(), g_streaming ? 1 : 0);

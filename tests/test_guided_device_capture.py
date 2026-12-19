@@ -9,7 +9,7 @@ from app.dashboard.guided_capture import (
     guided_device_window,
     require_same_source,
 )
-from app.sensors.capture import SerialCapture
+from app.sensors.capture import BleCapture, SerialCapture
 
 
 class _Gate:
@@ -29,6 +29,14 @@ def test_serial_choice_pauses_the_live_reader_and_yields_the_device():
         assert isinstance(source, SerialCapture)
         assert source.port == "COM6"
         assert source.baud_rate == 115200
+        assert gate.events == ["pause"]
+    assert gate.events == ["pause", "resume"]
+
+
+def test_ble_choice_pauses_the_live_reader_and_yields_wireless_capture():
+    gate = _Gate()
+    with guided_device_window("ble", port="COM6", baud_rate=115200, gate=gate) as source:
+        assert isinstance(source, BleCapture)
         assert gate.events == ["pause"]
     assert gate.events == ["pause", "resume"]
 

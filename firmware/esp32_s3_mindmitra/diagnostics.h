@@ -13,31 +13,31 @@
  * with the wrong number of fields could look like malformed data.
  */
 
-#include "Arduino.h"
+#include "link.h"
 
 namespace mm_diag {
 
 inline void info(const char* msg) {
-  Serial.print(F("# info "));
-  Serial.println(msg);
+  mm_link_print("# info ");
+  mm_link_println(msg);
 }
 
 inline void warn(const char* msg) {
-  Serial.print(F("# warn "));
-  Serial.println(msg);
+  mm_link_print("# warn ");
+  mm_link_println(msg);
 }
 
 inline void error(const char* msg) {
-  Serial.print(F("# error "));
-  Serial.println(msg);
+  mm_link_print("# error ");
+  mm_link_println(msg);
 }
 
 // A single key=value diagnostic (e.g. firmware version, sensor status).
 inline void kv(const char* key, const char* value) {
-  Serial.print(F("# "));
-  Serial.print(key);
-  Serial.print('=');
-  Serial.println(value);
+  mm_link_print("# ");
+  mm_link_print(key);
+  mm_link_print("=");
+  mm_link_println(value);
 }
 
 }  // namespace mm_diag

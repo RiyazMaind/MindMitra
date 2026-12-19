@@ -137,6 +137,7 @@ ESP32 = {
     "port": "COM6",
     "baud_rate": 115200,
     "timeout": 1,
+    "ble_name": "MindMitra",
 }
 
 

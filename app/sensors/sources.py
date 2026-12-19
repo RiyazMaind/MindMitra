@@ -5,17 +5,19 @@ Isolates where sensor lines come from so the ingestion pipeline does not
 care whether data arrives over USB serial, a recorded file, or an
 in-memory iterable.
 
-The ESP32 currently streams CSV over USB serial (PySerial).  Keeping the
-transport behind this interface lets USB be replaced by BLE later without
-touching the parser, storage, or collector.
+The ESP32 streams the same CSV over USB serial (PySerial) or Bluetooth
+Low Energy.  Keeping the transport behind this interface lets either
+link feed the parser, storage, or collector.
 """
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, List, Optional
 
 
 class ReadingSource(ABC):
@@ -156,6 +158,208 @@ class SerialSource(ReadingSource):
             self._serial = None
 
 
+# Nordic UART Service. The firmware notifies CSV lines on the TX UUID.
+BLE_DEVICE_NAME = "MindMitra"
+BLE_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+BLE_TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+
+
+class LineAssembler:
+    """Rebuild newline-terminated lines from BLE notification chunks."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk) -> List[str]:
+        if chunk is None:
+            return []
+        if isinstance(chunk, bytes):
+            text = chunk.decode("utf-8", errors="replace")
+        else:
+            text = str(chunk)
+        self._buf += text
+        lines: List[str] = []
+        while True:
+            index = self._buf.find("\n")
+            if index < 0:
+                break
+            lines.append(self._buf[: index + 1])
+            self._buf = self._buf[index + 1 :]
+        return lines
+
+
+class _BleakChunkReader:
+    """Background BLE client that queues notification payloads."""
+
+    def __init__(
+        self,
+        *,
+        device_name: str = BLE_DEVICE_NAME,
+        address: Optional[str] = None,
+        scan_seconds: float = 8.0,
+    ) -> None:
+        self.device_name = device_name
+        self.address = address
+        self.scan_seconds = scan_seconds
+        self._queue: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+        self._ready = threading.Event()
+        self._error: Optional[BaseException] = None
+        self._thread = threading.Thread(
+            target=self._run, name="mindmitra-ble", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+        if not self._ready.wait(timeout=self.scan_seconds + 8.0):
+            self.close()
+            raise TimeoutError(
+                f"Bluetooth device {self.device_name!r} was not found. "
+                "Power the wearable, keep it near the laptop, and try again."
+            )
+        if self._error is not None:
+            raise self._error
+
+    def read(self, timeout: float):
+        if self._error is not None and self._queue.empty():
+            raise self._error
+        try:
+            return self._queue.get(timeout=max(timeout, 0.0))
+        except queue.Empty:
+            if self._error is not None:
+                raise self._error
+            return b""
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def _run(self) -> None:
+        try:
+            import asyncio
+
+            asyncio.run(self._async_main())
+        except Exception as exc:  # surfaced to the reader thread
+            self._error = exc
+            self._ready.set()
+
+    async def _async_main(self) -> None:
+        import asyncio
+
+        try:
+            from bleak import BleakClient, BleakScanner
+        except ImportError as exc:
+            raise RuntimeError(
+                "Wireless capture needs the bleak package. "
+                "Install it with: pip install bleak"
+            ) from exc
+
+        device = None
+        if self.address:
+            device = await BleakScanner.find_device_by_address(
+                self.address, timeout=self.scan_seconds
+            )
+        if device is None:
+            device = await BleakScanner.find_device_by_filter(
+                lambda found, adv: self._matches(found, adv),
+                timeout=self.scan_seconds,
+            )
+        if device is None:
+            raise TimeoutError(
+                f"Bluetooth device {self.device_name!r} was not found. "
+                "Power the wearable, keep it near the laptop, and try again."
+            )
+
+        def _on_notify(_handle, data: bytearray) -> None:
+            self._queue.put(bytes(data))
+
+        async with BleakClient(device) as client:
+            await client.start_notify(BLE_TX_UUID, _on_notify)
+            self._ready.set()
+            while not self._stop.is_set() and client.is_connected:
+                await asyncio.sleep(0.05)
+            try:
+                await client.stop_notify(BLE_TX_UUID)
+            except Exception:
+                pass
+        if not self._stop.is_set():
+            raise ConnectionError("Bluetooth connection to MindMitra closed")
+
+    def _matches(self, found, adv) -> bool:
+        names = {
+            (found.name or "").strip(),
+            (getattr(adv, "local_name", None) or "").strip(),
+        }
+        if self.device_name in names:
+            return True
+        uuids = [str(item).lower() for item in (getattr(adv, "service_uuids", None) or [])]
+        return BLE_SERVICE_UUID in uuids
+
+
+class BleSource(ReadingSource):
+    """Reads the ESP32 CSV stream over Bluetooth Low Energy.
+
+    ``chunk_reader`` can be injected for tests. The live path scans for
+    the wearable named ``MindMitra`` and reassembles notify chunks into
+    the same newline-terminated lines USB serial already produces.
+    """
+
+    def __init__(
+        self,
+        *,
+        device_name: str = BLE_DEVICE_NAME,
+        address: Optional[str] = None,
+        timeout: float = 1.0,
+        chunk_reader=None,
+    ) -> None:
+        self.device_name = device_name
+        self.address = address
+        self.timeout = timeout
+        self._chunk_reader = chunk_reader
+        self._assembler = LineAssembler()
+        self._pending: List[str] = []
+        self._closed = False
+        self._opened = chunk_reader is not None
+
+    def _ensure_open(self) -> None:
+        if self._opened:
+            return
+        reader = _BleakChunkReader(
+            device_name=self.device_name, address=self.address
+        )
+        reader.start()
+        self._chunk_reader = reader
+        self._opened = True
+
+    def readline(self) -> Optional[str]:
+        if self._closed:
+            return None
+        self._ensure_open()
+        deadline = time.monotonic() + self.timeout
+        while True:
+            if self._pending:
+                return self._pending.pop(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""
+            chunk = self._chunk_reader.read(remaining)
+            if chunk is None:
+                return None
+            if chunk == b"" or chunk == "":
+                continue
+            self._pending.extend(self._assembler.feed(chunk))
+
+    def close(self) -> None:
+        self._closed = True
+        if self._chunk_reader is not None:
+            try:
+                self._chunk_reader.close()
+            except Exception:
+                pass
+            self._chunk_reader = None
+
+
 class SimulatedSource(ReadingSource):
     """Streams synthetic ESP32-contract lines in real time (dashboard demo).
 
@@ -259,6 +463,13 @@ def open_source(kind: str, **kwargs) -> ReadingSource:
             baud_rate=kwargs.get("baud_rate", 115200),
             timeout=kwargs.get("timeout", 1.0),
             serial_factory=kwargs.get("serial_factory"),
+        )
+    if kind == "ble":
+        return BleSource(
+            device_name=kwargs.get("device_name", BLE_DEVICE_NAME),
+            address=kwargs.get("address"),
+            timeout=kwargs.get("timeout", 1.0),
+            chunk_reader=kwargs.get("chunk_reader"),
         )
     if kind == "simulated":
         return SimulatedSource(

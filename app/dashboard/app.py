@@ -11,9 +11,9 @@ the student through a recommended activity.  See
 
 The sidebar picks the live data source: a built-in simulator (demo scenes,
 including walking and typing, so movement classification and steps can be
-exercised without hardware) or the real serial port.  Steps, movement
-states, and session timing are approximate engineering defaults, not a
-medical or sport tracker.
+exercised without hardware), Bluetooth to the battery wearable, or the
+USB serial port.  Steps, movement states, and session timing are
+approximate engineering defaults, not a medical or sport tracker.
 
 Reading and rendering are decoupled: a background thread owns the serial
 port and appends parsed rows to a shared buffer, while a Streamlit fragment
@@ -66,7 +66,7 @@ from app.dashboard.guided_ui import render_guided_session
 from app.dashboard.readouts import render_trend_graphs, ten_second_trends
 from app.processing.movement import DataStatus
 from app.sensors.parser import ParseStatus, parse_line
-from app.sensors.sources import SerialSource, SimulatedSource
+from app.sensors.sources import BLE_DEVICE_NAME, BleSource, SerialSource, SimulatedSource
 
 _TRACE_SAMPLES = 4000  # a little over two minutes at 25 Hz
 _REFRESH_SECONDS = 0.5
@@ -119,7 +119,10 @@ class _LiveReader:
         self._lock = threading.Lock()
         self._trace: deque = deque(maxlen=_TRACE_SAMPLES)
         self._counts = {"rows": 0, "skipped": 0, "malformed": 0, "wrong": 0}
-        self._status = f"Connecting to {port} at {baud_rate} baud..."
+        if source_kind == "ble":
+            self._status = f"Connecting to {BLE_DEVICE_NAME} over Bluetooth..."
+        else:
+            self._status = f"Connecting to {port} at {baud_rate} baud..."
         self._error: str | None = None
         self._heartbeat = 0
         self._timeouts = 0
@@ -211,6 +214,18 @@ class _LiveReader:
                         sampling_rate_hz=self.sim_rate,
                         seed=self.sim_seed,
                     )
+                elif self.source_kind == "ble":
+                    self._set(
+                        status=(
+                            f"Connected to {BLE_DEVICE_NAME} over Bluetooth. "
+                            "Waiting for data..."
+                        ),
+                        error=None,
+                    )
+                    with self._lock:
+                        self._opened_at = time.monotonic()
+                        self._last_line_at = None
+                    source = BleSource(timeout=1.0)
                 else:
                     self._set(
                         status=(
@@ -234,7 +249,12 @@ class _LiveReader:
                             self._heartbeat += 1
                             reference = self._last_line_at or self._opened_at
                         if reference is not None and time.monotonic() - reference > _STALE_SECONDS:
-                            self._set(status="No data; reconnecting to the port...")
+                            stale = (
+                                "No data; reconnecting over Bluetooth..."
+                                if self.source_kind == "ble"
+                                else "No data; reconnecting to the port..."
+                            )
+                            self._set(status=stale)
                             break
                         continue
                     with self._lock:
@@ -246,6 +266,11 @@ class _LiveReader:
                             self._set(
                                 status=f"Live from the {placeholder}.", error=None
                             )
+                        elif self.source_kind == "ble":
+                            self._set(
+                                status=f"Live from {BLE_DEVICE_NAME} over Bluetooth.",
+                                error=None,
+                            )
                         else:
                             self._set(
                                 status=(
@@ -254,8 +279,9 @@ class _LiveReader:
                                 error=None,
                             )
             except Exception as exc:
+                link = "Bluetooth" if self.source_kind == "ble" else "Serial"
                 self._set(
-                    status=f"Serial error; retrying in {_RECONNECT_SECONDS:.0f}s",
+                    status=f"{link} error; retrying in {_RECONNECT_SECONDS:.0f}s",
                     error=f"{type(exc).__name__}: {exc}",
                 )
             finally:
@@ -336,6 +362,21 @@ class _LiveReaderPool:
             reader.start()
             return reader
 
+    def current(self) -> _LiveReader | None:
+        """The reader every open dashboard tab should display."""
+        with self._lock:
+            return self._reader
+
+    def active_kind(self) -> str | None:
+        """Source kind of the reader already running, if any."""
+        with self._lock:
+            if not self._key:
+                return None
+            kind = self._key[0]
+        if kind in ("simulated", "ble", "serial"):
+            return kind
+        return None
+
 
 @st.cache_resource(show_spinner=False)
 def _pool(port: str, baud_rate: int) -> _LiveReaderPool:
@@ -343,20 +384,42 @@ def _pool(port: str, baud_rate: int) -> _LiveReaderPool:
     return _LiveReaderPool(port, baud_rate)
 
 
+def _sidebar_source_index(active_kind: str | None) -> int:
+    """Keep a new tab on the stream that is already running."""
+    if active_kind == "ble":
+        return 1
+    if active_kind == "serial":
+        return 2
+    if active_kind == "simulated":
+        return 0
+    return 1 if SENSOR_SOURCE == "esp32" else 0
+
+
+def _current_snapshot() -> dict:
+    reader = _pool(_PORT, _BAUD).current()
+    return {} if reader is None else reader.snapshot()
+
+
 def _choose_source() -> str:
     """Sidebar controls for the live data source (simulator or real serial)."""
     st.sidebar.header("Live data")
-    using_serial = SENSOR_SOURCE == "esp32"
-    labels = ["Simulator (demo)", "Serial (ESP32)"]
+    labels = ["Simulator (demo)", "Wireless (BLE)", "Serial (ESP32)"]
     choice = st.sidebar.radio(
         "Source",
         labels,
-        index=1 if using_serial else 0,
+        index=_sidebar_source_index(_pool(_PORT, _BAUD).active_kind()),
         help=(
             "Simulator streams a synthetic device feed so the dashboard works "
-            "without hardware. Serial reads the real ESP32-S3."
+            "without hardware. Wireless reads the battery wearable over "
+            "Bluetooth. Serial reads the ESP32-S3 over USB."
         ),
     )
+    if choice == "Wireless (BLE)":
+        st.sidebar.caption(
+            f"Looks for Bluetooth device {BLE_DEVICE_NAME}. "
+            "Keep the wearable powered and nearby."
+        )
+        return "ble"
     if choice == "Serial (ESP32)":
         st.sidebar.caption(f"{_PORT} at {_BAUD} baud.")
         return "serial"
@@ -379,6 +442,12 @@ def _reader_for(choice: str) -> _LiveReader:
                 sim_seed=_SIM_SEED,
             ),
         )
+    if choice == "ble":
+        key = ("ble",)
+        return _pool(_PORT, _BAUD).get(
+            key,
+            lambda: _LiveReader(_PORT, _BAUD, source_kind="ble"),
+        )
     key = ("serial", _PORT, _BAUD)
     return _pool(_PORT, _BAUD).get(
         key,
@@ -399,12 +468,17 @@ def _show_html(html: str) -> None:
 
 
 @st.fragment(run_every=_REFRESH_SECONDS)
-def _render_activity_banner(reader: _LiveReader) -> None:
+def _render_activity_banner() -> None:
     """10-second heart-rate, GSR, and step graphs, plus the walk nudge.
 
     A fragment so the graphs keep ticking while the page sits idle.
     The reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
+    The pool can replace the reader when another tab changes source, so
+    this always reads the current reader rather than one captured earlier.
     """
+    reader = _pool(_PORT, _BAUD).current()
+    if reader is None:
+        return
     warn_seconds = _break_reminder_seconds()
     snap = reader.snapshot()
     activity = snap["activity"]
@@ -448,7 +522,7 @@ def main() -> None:
     st.set_page_config(page_title=f"{PROJECT_NAME} v{VERSION}", layout="wide")
     st.title(f"{PROJECT_NAME} v{VERSION}")
     source_choice = _choose_source()
-    if source_choice == "serial":
+    if source_choice in ("serial", "ble"):
         st.caption(
             "A wellbeing-support prototype, not a medical device. You say how you "
             "feel; MindMitra suggests and guides an activity, then records your own "
@@ -460,9 +534,9 @@ def main() -> None:
             "Nothing from this practice is saved."
         )
 
-    reader = _reader_for(source_choice)
+    _reader_for(source_choice)
 
-    _render_activity_banner(reader)
+    _render_activity_banner()
 
     def _open_guided_window():
         return guided_device_window(
@@ -474,8 +548,8 @@ def main() -> None:
 
     render_guided_session(
         _open_guided_window,
-        uses_device=source_choice == "serial",
-        live_snapshot=reader.snapshot,
+        uses_device=source_choice in ("serial", "ble"),
+        live_snapshot=_current_snapshot,
     )
 
 

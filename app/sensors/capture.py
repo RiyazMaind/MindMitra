@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Tuple
 from app.sensors.collector import new_session_id
 from app.sensors.parser import ParseStatus, RawReading, parse_line
 from app.sensors.simulated import simulate_raw_readings
-from app.sensors.sources import SerialSource
+from app.sensors.sources import BleSource, SerialSource
 
 # Capture outcomes.
 STATUS_OK = "ok"           # window captured with at least one sample
@@ -278,6 +278,59 @@ class SerialCapture(CaptureSource):
             baud_rate=self.baud_rate,
             timeout=self.timeout,
             serial_factory=self._serial_factory,
+        )
+
+    def capture(
+        self,
+        *,
+        session_id: str,
+        window_seconds: float,
+        device: Optional[str] = None,
+        firmware_version: Optional[str] = None,
+    ) -> CaptureResult:
+        max_samples = max(1, int(round(window_seconds * self.sampling_rate_hz)))
+        result = capture_readings(
+            self._make_source(),
+            session_id=session_id or new_session_id(),
+            max_samples=max_samples,
+            duration_seconds=window_seconds,
+            device=device or self.device,
+            firmware_version=firmware_version or self.firmware_version,
+        )
+        result.source_label = self.label
+        return result
+
+
+class BleCapture(CaptureSource):
+    """Capture real ESP32 readings over Bluetooth Low Energy."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = 1.0,
+        sampling_rate_hz: int = DEFAULT_SAMPLING_RATE_HZ,
+        source_factory=None,
+        device: str = "ESP32-S3",
+        firmware_version: Optional[str] = None,
+        device_name: str = "MindMitra",
+        address: Optional[str] = None,
+    ) -> None:
+        self.timeout = timeout
+        self.sampling_rate_hz = sampling_rate_hz
+        self._source_factory = source_factory
+        self.device = device
+        self.firmware_version = firmware_version
+        self.device_name = device_name
+        self.address = address
+        self.label = f"ESP32 BLE ({device_name})"
+
+    def _make_source(self):
+        if self._source_factory is not None:
+            return self._source_factory()
+        return BleSource(
+            device_name=self.device_name,
+            address=self.address,
+            timeout=self.timeout,
         )
 
     def capture(

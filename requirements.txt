@@ -3,5 +3,6 @@ pandas
 scipy
 scikit-learn
 pyserial
+bleak
 pytest
 streamlit>=1.30
