@@ -16,3 +16,4 @@ void mm_link_write(const uint8_t* data, size_t len);
 void mm_link_print(const char* text);
 void mm_link_println(const char* text);
 void mm_link_printf(const char* fmt, ...);
+void mm_vibrate_begin();

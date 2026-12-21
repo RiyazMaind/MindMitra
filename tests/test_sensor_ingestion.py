@@ -79,6 +79,10 @@ class FakeSerial:
     def close(self):
         self.closed = True
 
+    def write(self, data):
+        self.written = getattr(self, "written", b"") + data
+        return len(data)
+
 
 class TestSerialSource:
     def test_reads_and_decodes_lines(self):
@@ -105,6 +109,13 @@ class TestSerialSource:
         assert captured["port"] == "COM7"
         assert captured["baudrate"] == 9600
         assert captured["timeout"] == 2.5
+
+    def test_writes_a_vibrate_command_to_the_wearable(self):
+        fake = FakeSerial([])
+        src = SerialSource("COM_TEST", serial_factory=lambda **kw: fake)
+        src.write_line("VIBRATE")
+        assert fake.written == b"VIBRATE\n"
+        src.close()
 
 
 class TestOpenSource:

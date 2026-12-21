@@ -14,7 +14,7 @@ states produced by :mod:`app.processing.movement`:
       data is missing, stale, or unclassifiable - absent data is never
       proof of sitting or of movement;
     - a break reminder fires **once** when the session first reaches
-      ``break_reminder_seconds`` (45 minutes by default) and is re-armed
+      ``break_reminder_seconds`` (2 minutes while testing) and is re-armed
       only when a new interval begins after confirmed sustained activity.
 
 Posture honesty: a wrist-worn accelerometer detects *motion*, not body

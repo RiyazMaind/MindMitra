@@ -104,6 +104,16 @@
 #define BPM_BEAT_TIMEOUT_MS 5000UL   // no beat -> report 0
 #define BPM_MIN_AMPLITUDE 50.0f      // IR AC amplitude needed to attempt beats
 
+// ── Break-reminder vibration ──────────────────────────────────────────
+// Drive a coin vibration motor through a transistor and flyback diode.
+// Never connect the motor directly to the GPIO. GPIO5 is unused by the
+// current MAX30102 / MPU / GSR wiring.
+#define VIBRATE_PIN 5
+#define VIBRATE_PULSE_MS 180
+#define VIBRATE_GAP_MS 120
+#define VIBRATE_PULSES 3
+#define MINDMITRA_VIBRATE_COMMAND "VIBRATE"
+
 // ── Behaviour / diagnostics ───────────────────────────────────────────
 #define SENSOR_RETRY_INTERVAL_MS 5000UL  // re-init failed sensors
 #define DIAGNOSTIC_INTERVAL_MS 1000UL    // "waiting" message throttle

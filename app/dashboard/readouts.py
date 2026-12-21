@@ -6,7 +6,9 @@ HTML; the rules live here so they can be tested without a browser.
 A firmware BPM of 0 means no beat was found. It is left out of the
 displayed heart rate, the same way a blank or non-finite value is.
 When the infrared stream actually pulses, the screen uses the median
-beat interval from that pulse, and only when a frequency check agrees.
+beat interval from that pulse, timed by the wearable clock when that
+clock is present, and only when a frequency check or a repeating-period
+check agrees.
 The firmware BPM can jump by tens of beats after one missed or doubled
 crossing, and a nearly still wrist can still carry a firmware number
 near 130. A flat infrared level, as in the simulator, still uses the
@@ -23,7 +25,7 @@ from dataclasses import dataclass
 from typing import Optional, Sequence
 
 import numpy as np
-from scipy.signal import butter, filtfilt, find_peaks, welch
+from scipy.signal import butter, correlate, filtfilt, find_peaks, welch
 
 from app.config import QUALITY
 from app.dashboard.activity_tracker import format_duration
@@ -56,13 +58,18 @@ _PULSE_BAND_LO_HZ = 0.7
 _PULSE_BAND_HI_HZ = 3.5
 _PULSE_REFRACTORY_SECONDS = 0.35
 _PULSE_IBI_MAD_MAX = 0.08
-_PULSE_SPECTRAL_SHARE = 0.18
-_PULSE_AGREE_BPM = 8.0
+# Welch bins on a 20-second window are 7.5 bpm apart, and a 25 Hz beat
+# interval can land one step away from the peak. 10 bpm covers that.
+# A sitting pulse can also split the spectrum, so a thin peak still
+# counts when the beat interval and the repeating period agree.
+_PULSE_SPECTRAL_SHARE = 0.10
+_PULSE_AGREE_BPM = 10.0
+_PULSE_REPEAT_AGREE_BPM = 8.0
+_PULSE_REPEAT_PEAK = 0.20
 # A sitting wrist pulse on this sensor can land near 27 counts after
 # the bandpass. Noise that invents a beat sits nearer 15, so 22 keeps
 # the noise out and still accepts the weaker real pulse.
 _PULSE_MIN_AC = 22.0
-_IR_MOTION_SPAN = 2500.0
 _DISPLAY_HOLD_SECONDS = 4.0
 _USE_BPM_FIELD = object()
 
@@ -409,16 +416,18 @@ def finish_click_measure(
     bpm_min: float = QUALITY["bpm_min"],
     bpm_max: float = QUALITY["bpm_max"],
 ):
-    """Settle a click window on a number, or keep waiting.
+    """Settle a click window on a number, keep looking, or stop.
 
     Returns ``(value, waiting)``. ``waiting`` is the seconds left while
-    the window is open, or 0 while a finished window still has no usable
-    number and no previous measure. A usable number, or the last usable
-    measure, settles the card so it does not go blank.
+    the first window is open, then while one extra window is still
+    looking for a usable number. A usable number, or the last usable
+    measure, settles the card. After the extra look the card stops
+    waiting so it cannot sit on ``0s left``.
     """
     start = float(started_at)
     span = float(window) if float(window) > 0 else _DISPLAY_SECONDS
-    left = span - (float(now) - start)
+    elapsed = float(now) - start
+    left = span - elapsed
     if left > 0:
         return previous, left
     value = reading_after_click(
@@ -436,7 +445,10 @@ def finish_click_measure(
     if field == "bpm" and heart_contact_state(samples, now) is False:
         return None, None
     if value is None:
-        return None, 0.0
+        extra_left = (span + span) - elapsed
+        if extra_left > 0:
+            return None, extra_left
+        return None, None
     return value, None
 
 
@@ -669,6 +681,45 @@ def _sample_time(row: dict) -> float:
     return stamped
 
 
+def _device_time(row: dict) -> Optional[float]:
+    """Wearable sample clock in seconds. None when the row has no clock."""
+    raw = row.get("time_ms") if isinstance(row, dict) else None
+    if raw is None or raw == "":
+        return None
+    try:
+        stamped = float(raw) / 1000.0
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(stamped):
+        return None
+    return stamped
+
+
+def _pulse_series(chunk: Sequence[dict]):
+    """On-skin infrared timed by the device clock when that clock is usable."""
+    host = []
+    device = []
+    device_ok = True
+    for row in chunk or ():
+        ir = _finite_ir(row.get("ir") if isinstance(row, dict) else None)
+        if ir is None or ir < _IR_ON_SKIN_MIN:
+            continue
+        host.append((_sample_time(row), ir))
+        stamped = _device_time(row)
+        if stamped is None:
+            device_ok = False
+        else:
+            device.append((stamped, ir))
+    host.sort(key=lambda item: item[0])
+    if not device_ok or len(device) != len(host):
+        return host
+    device.sort(key=lambda item: item[0])
+    gaps = [device[index][0] - device[index - 1][0] for index in range(1, len(device))]
+    if not gaps or min(gaps) < 0.0 or max(gaps) > 0.45:
+        return host
+    return device
+
+
 def _valid_gsr(value) -> Optional[float]:
     """A skin-response count the screen may average.
 
@@ -757,21 +808,18 @@ def _pulse_bpm(chunk: Sequence[dict]):
     """Median pulse rate from infrared, or a flag to use the BPM field.
 
     Heart rate is 60 divided by the median interval between systolic
-    peaks, after a 0.7-3.5 Hz bandpass. A frequency-domain check must
-    agree, and intervals far from the median are dropped so a dicrotic
-    notch or a motion spike cannot double the rate. Returns
-    ``_USE_BPM_FIELD`` when infrared is missing or flat. Returns None
-    when a waveform is present but too few consistent beats remain.
+    peaks, after a 0.7-3.5 Hz bandpass. The wearable sample clock is
+    used when it is present, because Bluetooth delivery bunches the
+    host receive time and warps the beat interval. A frequency check
+    or a repeating-period check must agree. Intervals far from the
+    median are dropped so a dicrotic notch or a motion spike cannot
+    double the rate. Returns ``_USE_BPM_FIELD`` when infrared is
+    missing or flat. Returns None when a waveform is present but too
+    few consistent beats remain.
     """
-    series = []
-    for row in chunk or ():
-        ir = _finite_ir(row.get("ir"))
-        if ir is None or ir < _IR_ON_SKIN_MIN:
-            continue
-        series.append((_sample_time(row), ir))
+    series = _pulse_series(chunk)
     if len(series) < 8:
         return _USE_BPM_FIELD
-    series.sort(key=lambda item: item[0])
     levels = [ir for _, ir in series]
     if max(levels) - min(levels) <= _IR_FLAT_SPAN:
         return _USE_BPM_FIELD
@@ -791,19 +839,23 @@ def _pulse_bpm(chunk: Sequence[dict]):
         return None
 
     timed = _ibi_heart_rate(filtered, _PULSE_FS)
+    if timed is None or timed < _DISPLAY_BPM_MIN or timed > _PULSE_BPM_MAX:
+        return None
     spectral, share = _spectral_heart_rate(filtered, _PULSE_FS)
-    if timed is None or spectral is None:
-        return None
-    agree = _PULSE_AGREE_BPM
-    share_min = _PULSE_SPECTRAL_SHARE
-    if max(levels) - min(levels) > _IR_MOTION_SPAN:
-        agree = 5.0
-        share_min = 0.22
-    if share < share_min or abs(timed - spectral) > agree:
-        return None
-    if timed < _DISPLAY_BPM_MIN or timed > _PULSE_BPM_MAX:
-        return None
-    return float(timed)
+    if (
+        spectral is not None
+        and share >= _PULSE_SPECTRAL_SHARE
+        and abs(timed - spectral) <= _PULSE_AGREE_BPM
+    ):
+        return float(timed)
+    repeated, peak = _repeat_heart_rate(filtered, _PULSE_FS)
+    if (
+        repeated is not None
+        and peak >= _PULSE_REPEAT_PEAK
+        and abs(timed - repeated) <= _PULSE_REPEAT_AGREE_BPM
+    ):
+        return float(timed)
+    return None
 
 
 def _resample_pulse(times: np.ndarray, values: np.ndarray):
@@ -869,6 +921,23 @@ def _ibi_heart_rate(wave: np.ndarray, fs: float) -> Optional[float]:
         if best is None or score > best[0]:
             best = (score, rate)
     return None if best is None else float(best[1])
+
+
+def _repeat_heart_rate(wave: np.ndarray, fs: float):
+    """Heart rate from the strongest repeating period in the filtered pulse."""
+    centred = wave - np.mean(wave)
+    corr = correlate(centred, centred, mode="full")[len(centred) - 1 :]
+    if corr[0] == 0:
+        return None, 0.0
+    corr = corr / corr[0]
+    min_lag = max(1, int(round(fs * 60.0 / _PULSE_BPM_MAX)))
+    max_lag = min(len(corr) - 1, int(round(fs * 60.0 / _DISPLAY_BPM_MIN)))
+    if max_lag <= min_lag:
+        return None, 0.0
+    lag = min_lag + int(np.argmax(corr[min_lag : max_lag + 1]))
+    if lag <= 0:
+        return None, 0.0
+    return 60.0 * fs / lag, float(corr[lag])
 
 
 def _spectral_heart_rate(wave: np.ndarray, fs: float):

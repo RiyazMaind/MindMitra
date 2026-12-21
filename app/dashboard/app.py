@@ -62,7 +62,7 @@ if _cached_app is not None and not hasattr(_cached_app, "__path__"):
 import streamlit as st
 
 from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE
-from app.dashboard.activity_tracker import ActivityTracker, format_duration
+from app.dashboard.activity_tracker import ActivityTracker
 from app.dashboard.guided_capture import guided_device_window
 from app.dashboard.guided_ui import render_guided_session
 from app.dashboard.readouts import (
@@ -80,7 +80,13 @@ from app.dashboard.readouts import (
     live_step_count,
     render_trend_graphs,
 )
-from app.dashboard.status import friendly_link_error
+from app.dashboard.status import (
+    BREAK_REMINDER_TEXT,
+    break_reminder_text,
+    connection_status,
+    friendly_link_error,
+    render_connection_status,
+)
 from app.dashboard.theme import PAGE_CSS
 from app.processing.movement import DataStatus
 from app.sensors.parser import ParseStatus, parse_line
@@ -105,14 +111,14 @@ _BAUD = int(os.environ.get("MINDMITRA_BAUD", ESP32["baud_rate"]))
 
 
 def _break_reminder_seconds() -> float:
-    """45 min by default; ``MINDMITRA_SEDENTARY_MINUTES`` overrides for demos."""
+    """2 min for testing; ``MINDMITRA_SEDENTARY_MINUTES`` overrides."""
     minutes = os.environ.get("MINDMITRA_SEDENTARY_MINUTES")
     if minutes:
         try:
             return max(60.0, float(minutes) * 60.0)
         except ValueError:
             pass
-    return float(MOVEMENT.get("break_reminder_seconds", 2700.0))
+    return float(MOVEMENT.get("break_reminder_seconds", 120.0))
 
 
 class _LiveReader:
@@ -148,6 +154,8 @@ class _LiveReader:
         self._opened_at: float | None = None
         self._recent: deque = deque(maxlen=4096)
         self._reconnects = 0
+        self._source = None
+        self._vibrated_interval = None
         self.tracker = ActivityTracker(
             config={"break_reminder_seconds": _break_reminder_seconds()}
         )
@@ -206,6 +214,7 @@ class _LiveReader:
                     "gsr": reading.gsr_adc,
                     "ir": reading.ir,
                     "step": step if step > 0 else 0,
+                    "time_ms": reading.time_ms,
                 })
                 self._recent.append(now)
                 self._counts["rows"] += 1
@@ -256,6 +265,9 @@ class _LiveReader:
                         self._opened_at = time.monotonic()
                         self._last_line_at = None
                     source = SerialSource(self.port, baud_rate=self.baud_rate, timeout=1.0)
+                with self._lock:
+                    self._source = source
+                    self._vibrated_interval = None
                 while not self._stop.is_set():
                     line = source.readline()
                     if line is None:
@@ -279,6 +291,7 @@ class _LiveReader:
                         self._last_line_at = time.monotonic()
                     outcome = parse_line(line, session_id="live", device="ESP32-S3")
                     self._record(outcome)
+                    self._maybe_vibrate()
                     if outcome.status in (ParseStatus.OK, ParseStatus.HEADER):
                         if self.source_kind == "simulated":
                             self._set(
@@ -303,6 +316,8 @@ class _LiveReader:
                     error=f"{type(exc).__name__}: {exc}",
                 )
             finally:
+                with self._lock:
+                    self._source = None
                 if source is not None:
                     try:
                         source.close()
@@ -312,6 +327,23 @@ class _LiveReader:
                 with self._lock:
                     self._reconnects += 1
                 time.sleep(_RECONNECT_SECONDS)
+
+    def _maybe_vibrate(self) -> None:
+        """Pulse the wearable once when this sitting interval's reminder fires."""
+        with self._lock:
+            summary = self.tracker.summary(time.monotonic())
+            source = self._source
+            interval = summary.interval_id
+            fired = summary.reminder_fired
+            already = self._vibrated_interval
+        if not fired or source is None or already == interval:
+            return
+        try:
+            source.write_line("VIBRATE")
+        except Exception:
+            return
+        with self._lock:
+            self._vibrated_interval = interval
 
 
 class _LiveReaderPool:
@@ -556,6 +588,9 @@ def _render_activity_banner() -> None:
     snap = reader.snapshot()
     activity = snap["activity"]
     age = snap["last_line_ago"]
+    source_kind = reader.source_kind
+    link = connection_status(snap, source_kind=source_kind)
+    st.markdown(render_connection_status(link), unsafe_allow_html=True)
 
     if snap["error"] and age is None:
         st.error(friendly_link_error(snap["error"]))
@@ -590,10 +625,10 @@ def _render_activity_banner() -> None:
         skin_ready = bool(st.session_state.get("skin_ready")) and st.session_state.get("skin_gsr") is not None
     else:
         heart_col, skin_col = st.columns(2)
-        if heart_col.button("Heart rate"):
+        if heart_col.button("Heart rate", key="measure_heart"):
             st.session_state["hr_started"] = time.monotonic()
             st.session_state["hr_ready"] = False
-        if skin_col.button("Skin response"):
+        if skin_col.button("Skin response", key="measure_skin"):
             st.session_state["skin_started"] = time.monotonic()
             st.session_state["skin_ready"] = False
         heart_waiting = _finish_reading("hr", trace, now, "bpm", _HEART_SECONDS)
@@ -629,26 +664,29 @@ def _render_activity_banner() -> None:
             "not shown as zero."
         )
 
-    session = activity.sedentary_seconds
-    if activity.reminder_fired:
-        st.warning(
-            f"Break reminder: you have been studying for "
-            f"{format_duration(session)} without a confirmed activity "
-            "break. Stay seated and stretch or rest your eyes for a minute - the session "
-            "timer restarts once sustained activity is detected. "
-            "(Reminder shown once per session interval.)"
-        )
-    elif session is not None and activity.data_status is DataStatus.OK:
-        if session >= warn_seconds:
-            st.warning(
-                f"Study session at {format_duration(session)} - please "
-                "take a short seated break; a minute is enough."
+    reminder = break_reminder_text(reminder_fired=bool(activity.reminder_fired))
+    if reminder:
+        st.warning(reminder)
+        spoken_key = f"break_spoken_{activity.interval_id}"
+        if not st.session_state.get(spoken_key):
+            st.session_state[spoken_key] = True
+            st.components.v1.html(
+                "<script>"
+                "const line = new SpeechSynthesisUtterance("
+                f"{BREAK_REMINDER_TEXT!r}"
+                ");"
+                "window.speechSynthesis.cancel();"
+                "window.speechSynthesis.speak(line);"
+                "</script>",
+                height=0,
             )
-        elif session >= warn_seconds * 0.8:
-            st.info(
-                f"Study session at {format_duration(session)} - a brief "
-                "walk break is coming up in a little bit."
-            )
+    elif (
+        activity.sedentary_seconds is not None
+        and activity.data_status is DataStatus.OK
+        and activity.sedentary_seconds >= warn_seconds * 0.8
+        and activity.sedentary_seconds < warn_seconds
+    ):
+        st.info("A break reminder is coming up in a little bit.")
 
 
 def main() -> None:

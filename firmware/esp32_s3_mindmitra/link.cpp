@@ -14,8 +14,14 @@ namespace {
 BLEServer* g_server = nullptr;
 BLECharacteristic* g_tx = nullptr;
 volatile bool g_connected = false;
+volatile bool g_vibrate_request = false;
 volatile uint16_t g_mtu = 23;
 uint32_t g_next_adv_ms = 0;
+uint32_t g_vibrate_until_ms = 0;
+uint8_t g_vibrate_pulses_left = 0;
+bool g_vibrate_on = false;
+char g_usb_cmd[24];
+size_t g_usb_cmd_len = 0;
 
 class ServerCallbacks : public BLEServerCallbacks {
   void onConnect(BLEServer* server) override {
@@ -49,6 +55,18 @@ class ServerCallbacks : public BLEServerCallbacks {
 #endif
 };
 
+class RxCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* characteristic) override {
+    if (characteristic == nullptr) {
+      return;
+    }
+    String value = characteristic->getValue();
+    if (value.indexOf(MINDMITRA_VIBRATE_COMMAND) >= 0) {
+      g_vibrate_request = true;
+    }
+  }
+};
+
 void ble_notify(const uint8_t* data, size_t len) {
   if (!g_connected || g_tx == nullptr || data == nullptr || len == 0) {
     return;
@@ -67,9 +85,72 @@ void ble_notify(const uint8_t* data, size_t len) {
   }
 }
 
+void request_vibrate_if_command(const char* text) {
+  if (text != nullptr && strstr(text, MINDMITRA_VIBRATE_COMMAND) != nullptr) {
+    g_vibrate_request = true;
+  }
+}
+
+void poll_usb_commands() {
+  while (Serial.available() > 0) {
+    const int raw = Serial.read();
+    if (raw < 0) {
+      break;
+    }
+    const char c = (char)raw;
+    if (c == '\n' || c == '\r') {
+      g_usb_cmd[g_usb_cmd_len] = '\0';
+      request_vibrate_if_command(g_usb_cmd);
+      g_usb_cmd_len = 0;
+      continue;
+    }
+    if (g_usb_cmd_len + 1 < sizeof(g_usb_cmd)) {
+      g_usb_cmd[g_usb_cmd_len++] = c;
+    } else {
+      g_usb_cmd_len = 0;
+    }
+  }
+}
+
+void poll_vibrate() {
+  const uint32_t now = millis();
+  if (g_vibrate_request) {
+    g_vibrate_request = false;
+    g_vibrate_pulses_left = VIBRATE_PULSES;
+    g_vibrate_on = true;
+    digitalWrite(VIBRATE_PIN, HIGH);
+    g_vibrate_until_ms = now + VIBRATE_PULSE_MS;
+    mm_link_println("# info vibrate");
+  }
+  if (g_vibrate_pulses_left == 0) {
+    return;
+  }
+  if ((int32_t)(now - g_vibrate_until_ms) < 0) {
+    return;
+  }
+  if (g_vibrate_on) {
+    digitalWrite(VIBRATE_PIN, LOW);
+    g_vibrate_on = false;
+    --g_vibrate_pulses_left;
+    g_vibrate_until_ms = now + VIBRATE_GAP_MS;
+    return;
+  }
+  if (g_vibrate_pulses_left > 0) {
+    digitalWrite(VIBRATE_PIN, HIGH);
+    g_vibrate_on = true;
+    g_vibrate_until_ms = now + VIBRATE_PULSE_MS;
+  }
+}
+
 }  // namespace
 
+void mm_vibrate_begin() {
+  pinMode(VIBRATE_PIN, OUTPUT);
+  digitalWrite(VIBRATE_PIN, LOW);
+}
+
 void mm_link_begin() {
+  mm_vibrate_begin();
   BLEDevice::init(MINDMITRA_BLE_NAME);
   BLEDevice::setMTU(185);
 
@@ -84,7 +165,7 @@ void mm_link_begin() {
   BLECharacteristic* rx = service->createCharacteristic(
       MINDMITRA_BLE_RX_UUID,
       BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
-  (void)rx;
+  rx->setCallbacks(new RxCallbacks());
 
   service->start();
 
@@ -96,6 +177,8 @@ void mm_link_begin() {
 }
 
 void mm_link_poll() {
+  poll_usb_commands();
+  poll_vibrate();
   if (g_server == nullptr || g_connected) {
     return;
   }

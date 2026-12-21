@@ -72,6 +72,7 @@ Both I²C sensors share one bus. Defaults in `config.h`:
 | MAX30102 `SDA` / `SCL` | GPIO8 / GPIO9 | shared I²C bus, 100 kHz |
 | MPU6050 `SDA` / `SCL` | GPIO8 / GPIO9 | shared bus; `AD0`→GND ⇒ address `0x68` |
 | GSR `AO` (analog out) | GPIO4 | **ADC1** input (see below) |
+| Vibration motor driver | GPIO5 | HIGH pulses on `VIBRATE`; use a transistor, never the motor on the GPIO |
 | MAX30102 / MPU6050 `VCC` | 3.3 V | check each breakout's regulator/voltage |
 | all modules `GND` | GND | common ground required |
 

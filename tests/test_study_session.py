@@ -67,6 +67,15 @@ def test_non_tracking_tick_without_evidence_credits_to_now():
     assert session.seconds(1_010.0) == pytest.approx(10.0)
 
 
+def test_default_reminder_fires_after_two_minutes_of_sitting():
+    session = StudySession()
+    session.advance(1_000.0, tracking=True)
+    session.advance(1_119.0, tracking=True)
+    assert session.reminder_fired is False
+    session.advance(1_120.0, tracking=True)
+    assert session.reminder_fired is True
+
+
 def test_reminder_fires_once_per_interval():
     session = _session()
     session.advance(1_000.0, tracking=True)

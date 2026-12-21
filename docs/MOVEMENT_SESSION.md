@@ -128,8 +128,10 @@ across the gap.
   timestamp, so a sensor outage is not counted as study time and is not
   counted as a break either.
 - Fires a **break reminder once per interval** when the session reaches
-  `break_reminder_seconds` (45 min default, `MINDMITRA_SEDENTARY_MINUTES`
-  override). Re-fires only after a new interval begins.
+  `break_reminder_seconds` (2 min while testing, later 1 hour;
+  `MINDMITRA_SEDENTARY_MINUTES` override). The dashboard says
+  "Sitting for a long time" and the wearable is asked to vibrate.
+  Re-fires only after a new interval begins.
 
 `posture_confirmed` is always `False`: this is a *study-session* timer.
 The reminder log lines say so explicitly.
@@ -164,7 +166,7 @@ own (unchanged) 1.5 s debounce; the two systems are independent.
 | `confirm_windows` | 2 | Consecutive ACTIVE -> `SUSTAINED_ACTIVITY` |
 | `release_windows` | 2 | Consecutive LOW -> leave current state |
 | `stale_after_seconds` | 5.0 | Silence => `STALE`; also gap-evidence reset |
-| `break_reminder_seconds` | 2700.0 | Study time before the once-per-interval reminder |
+| `break_reminder_seconds` | 120.0 | Study time before the once-per-interval reminder (testing; later 3600) |
 
 All thresholds are marked `CALIBRATE` in `app/config.py`.
 

@@ -31,6 +31,10 @@ class FakeChunks:
     def close(self):
         self.closed = True
 
+    def write(self, data):
+        self.written = getattr(self, "written", b"") + data
+        return len(data)
+
 
 def test_split_notifications_become_one_csv_line():
     assembler = LineAssembler()
@@ -62,6 +66,14 @@ def test_ble_source_times_out_with_an_empty_string():
     source.close()
 
 
+def test_ble_source_writes_a_vibrate_command():
+    chunks = FakeChunks([])
+    source = BleSource(chunk_reader=chunks)
+    source.write_line("VIBRATE")
+    assert chunks.written == b"VIBRATE\n"
+    source.close()
+
+
 def test_ble_capture_accepts_a_contract_row_from_wireless_chunks():
     capture = BleCapture(
         source_factory=lambda: BleSource(
@@ -90,6 +102,16 @@ def test_firmware_advertises_the_mindmitra_ble_name():
     assert '#define MINDMITRA_BLE_NAME "MindMitra"' in text
     assert "6E400001-B5A3-F393-E0A9-E50E24DCCA9E" in text
     assert "6E400003-B5A3-F393-E0A9-E50E24DCCA9E" in text
+    assert "6E400002-B5A3-F393-E0A9-E50E24DCCA9E" in text
+
+
+def test_firmware_accepts_a_vibrate_command():
+    firmware = FIRMWARE_CONFIG.parent
+    config = (firmware / "config.h").read_text(encoding="utf-8")
+    link = (firmware / "link.cpp").read_text(encoding="utf-8")
+    assert "VIBRATE_PIN" in config
+    assert "VIBRATE" in link
+    assert "BLECharacteristicCallbacks" in link
 
 
 def test_unknown_open_source_still_raises():

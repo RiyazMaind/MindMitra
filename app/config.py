@@ -270,7 +270,7 @@ MOVEMENT = {
                                      # a gap this long also invalidates the
                                      # in-progress window evidence
     # ── study-session break reminder ──
-    "break_reminder_seconds": 2700.0,  # 45 minutes of continuous session
+    "break_reminder_seconds": 120.0,  # 2 minutes for testing; later 1 hour
 }
 
 

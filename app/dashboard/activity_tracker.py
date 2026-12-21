@@ -18,7 +18,7 @@ It composes three pieces:
       timer: it counts time while the person stays in the same place,
       ignores small sitting movements, resets to 0 when a walking bout
       starts, holds while sensor data is missing/stale, and fires one
-      break reminder per interval (45 minutes by default).
+      break reminder per interval (2 minutes while testing).
 
 Motion classification describes *motion only*.  Sitting posture cannot be
 confirmed from a wrist sensor, so ``sedentary_seconds`` is a

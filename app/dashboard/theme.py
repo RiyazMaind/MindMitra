@@ -50,6 +50,31 @@ footer,
   line-height: 1.5;
   color: #4d635e;
 }
+.mm-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  margin: 0.85rem 0 0.4rem;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid #d3dfda;
+  background: #f4f7f5;
+}
+.mm-link-label {
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+.mm-link-detail {
+  font-size: 0.9rem;
+  color: #3d524d;
+}
+.mm-link-live { background: #dceee6; border-color: #b7d8c8; }
+.mm-link-live .mm-link-label { color: #1d6b45; }
+.mm-link-wait { background: #f3e4c8; border-color: #e4d0a8; }
+.mm-link-wait .mm-link-label { color: #8a5a12; }
+.mm-link-lost { background: #f6ddd6; border-color: #e4c0b6; }
+.mm-link-lost .mm-link-label { color: #8d3b2a; }
 h1, h2, h3, h4 { font-family: Fraunces, Georgia, serif; color: #1b2c29; }
 div[data-testid="stRadio"] label, .stSlider label, .stSelectbox label {
   font-weight: 600;

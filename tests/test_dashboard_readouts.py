@@ -638,6 +638,26 @@ def test_weaker_sitting_pulse_still_reports_heart_rate():
     assert view.gsr is None
 
 
+def test_live_sitting_pulse_reports_heart_rate_when_the_frequency_peak_is_thin():
+    """A still wrist can time beats near 75 bpm while the spectrum is split.
+
+    Bluetooth delivery bunches the host clock, and the frequency peak can
+    sit just under the share gate. The card must use the device sample
+    clock and still show the beat, not the firmware number near 50.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_sitting_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    view = clicked_window_average(
+        samples, started_at=0.0, now=20.0, window=20.0
+    )
+    assert view.bpm == pytest.approx(75.0, abs=4.0)
+    assert view.bpm != pytest.approx(53.6, abs=3.0)
+    assert view.gsr == pytest.approx(810.0, abs=30.0)
+
+
 def test_weak_wrist_noise_does_not_show_the_firmware_bpm():
     samples = []
     for index in range(250):
@@ -763,7 +783,7 @@ def test_activity_holds_the_first_usable_measure_and_does_not_follow_live_update
     assert held_activity_measure(None, None) is None
 
 
-def test_empty_first_measure_keeps_waiting_instead_of_going_blank():
+def test_empty_first_measure_keeps_looking_instead_of_freezing_at_zero():
     from app.dashboard.readouts import finish_click_measure
 
     value, waiting = finish_click_measure(
@@ -775,7 +795,8 @@ def test_empty_first_measure_keeps_waiting_instead_of_going_blank():
         previous=None,
     )
     assert value is None
-    assert waiting == 0.0
+    assert waiting is not None
+    assert waiting > 0.0
     html = render_trend_graphs(
         None,
         heart_waiting=waiting,
@@ -784,7 +805,59 @@ def test_empty_first_measure_keeps_waiting_instead_of_going_blank():
     )
     heart = _card(html, "Heart rate")
     assert "—" not in heart
-    assert "Measuring... 0s left" in heart
+    assert "Measuring..." in heart
+    assert "Measuring... 0s left" not in heart
+
+
+def test_empty_first_measure_stops_after_the_extra_look():
+    from app.dashboard.readouts import finish_click_measure
+
+    value, waiting = finish_click_measure(
+        [],
+        started_at=0.0,
+        now=40.0,
+        window=20.0,
+        field="bpm",
+        previous=None,
+    )
+    assert value is None
+    assert waiting is None
+    html = render_trend_graphs(
+        None,
+        heart_waiting=waiting,
+        heart_ready=False,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "Measuring..." not in heart
+    assert "Measuring... 0s left" not in heart
+    assert "wait 20 seconds" in heart
+
+
+def test_late_pulse_during_the_extra_look_still_settles_heart_rate():
+    from app.dashboard.readouts import finish_click_measure
+
+    samples = _pulse_rows(21.0, 20.0, 75.0, 72.0)
+    waiting_value, waiting = finish_click_measure(
+        samples,
+        started_at=0.0,
+        now=20.0,
+        window=20.0,
+        field="bpm",
+        previous=None,
+    )
+    assert waiting_value is None
+    assert waiting is not None and waiting > 0.0
+    value, done = finish_click_measure(
+        samples,
+        started_at=0.0,
+        now=40.0,
+        window=20.0,
+        field="bpm",
+        previous=None,
+    )
+    assert done is None
+    assert value == pytest.approx(75.0, abs=4.0)
 
 
 def test_empty_remeasure_keeps_the_last_number_on_the_card():
@@ -903,6 +976,32 @@ def test_heart_card_shows_no_contact_instead_of_a_held_bpm():
     assert "71.4" not in heart
     assert "No contact" in heart
     assert "—" not in heart
+
+
+def test_empty_skin_measure_does_not_freeze_at_zero():
+    from app.dashboard.readouts import finish_click_measure
+
+    value, waiting = finish_click_measure(
+        [],
+        started_at=0.0,
+        now=10.0,
+        window=10.0,
+        field="gsr",
+        previous=None,
+    )
+    assert value is None
+    assert waiting is not None
+    assert waiting > 0.0
+    later, done = finish_click_measure(
+        [],
+        started_at=0.0,
+        now=20.0,
+        window=10.0,
+        field="gsr",
+        previous=None,
+    )
+    assert later is None
+    assert done is None
 
 
 def test_off_wrist_click_does_not_stay_on_measuring_zero():

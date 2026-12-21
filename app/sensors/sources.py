@@ -32,6 +32,10 @@ class ReadingSource(ABC):
     def readline(self) -> Optional[str]:
         """Return the next line, ``""`` on timeout, or ``None`` when done."""
 
+    def write_line(self, text: str) -> None:
+        """Send one command line to the wearable. Default is a no-op."""
+        return None
+
     def close(self) -> None:
         """Release any underlying resource.  Safe to call more than once."""
 
@@ -151,6 +155,17 @@ class SerialSource(ReadingSource):
             return raw.decode(self._encoding, errors=self._errors)
         return raw
 
+    def write_line(self, text: str) -> None:
+        if self._closed:
+            return
+        self._ensure_open()
+        payload = text if str(text).endswith("\n") else f"{text}\n"
+        data = payload.encode(self._encoding, errors=self._errors)
+        self._serial.write(data)
+        flush = getattr(self._serial, "flush", None)
+        if callable(flush):
+            flush()
+
     def close(self) -> None:
         self._closed = True
         if self._serial is not None:
@@ -161,6 +176,7 @@ class SerialSource(ReadingSource):
 # Nordic UART Service. The firmware notifies CSV lines on the TX UUID.
 BLE_DEVICE_NAME = "MindMitra"
 BLE_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+BLE_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 BLE_TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 
 
@@ -202,6 +218,7 @@ class _BleakChunkReader:
         self.address = address
         self.scan_seconds = scan_seconds
         self._queue: queue.Queue = queue.Queue()
+        self._outbox: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._error: Optional[BaseException] = None
@@ -229,6 +246,14 @@ class _BleakChunkReader:
             if self._error is not None:
                 raise self._error
             return b""
+
+    def write(self, data) -> int:
+        if isinstance(data, str):
+            payload = data.encode("utf-8")
+        else:
+            payload = bytes(data)
+        self._outbox.put(payload)
+        return len(payload)
 
     def close(self) -> None:
         self._stop.set()
@@ -278,6 +303,17 @@ class _BleakChunkReader:
             await client.start_notify(BLE_TX_UUID, _on_notify)
             self._ready.set()
             while not self._stop.is_set() and client.is_connected:
+                try:
+                    payload = self._outbox.get_nowait()
+                except queue.Empty:
+                    payload = None
+                if payload:
+                    try:
+                        await client.write_gatt_char(
+                            BLE_RX_UUID, payload, response=False
+                        )
+                    except Exception:
+                        pass
                 await asyncio.sleep(0.05)
             try:
                 await client.stop_notify(BLE_TX_UUID)
@@ -349,6 +385,16 @@ class BleSource(ReadingSource):
             if chunk == b"" or chunk == "":
                 continue
             self._pending.extend(self._assembler.feed(chunk))
+
+    def write_line(self, text: str) -> None:
+        if self._closed:
+            return
+        self._ensure_open()
+        writer = getattr(self._chunk_reader, "write", None)
+        if not callable(writer):
+            return
+        payload = text if str(text).endswith("\n") else f"{text}\n"
+        writer(payload.encode("utf-8"))
 
     def close(self) -> None:
         self._closed = True
