@@ -33,7 +33,7 @@ from typing import Optional, Sequence
 import numpy as np
 from scipy.signal import butter, correlate, filtfilt, find_peaks, welch
 
-from app.config import QUALITY
+from app.config import ACTIVITIES, QUALITY
 from app.dashboard.activity_tracker import format_duration
 from app.processing.movement import DataStatus, MovementState
 
@@ -541,6 +541,65 @@ def live_sitting_seconds(activity) -> Optional[float]:
     return float(activity.sedentary_seconds)
 
 
+# Resting-rate bands for the plain-language label on the heart card.
+# 60-100 bpm is the usual adult resting range. This is a rough
+# wellbeing guide for a finished reading, not a diagnosis.
+_HR_LOW_MAX = 60.0
+_HR_HIGH_MIN = 100.0
+
+_ACTIVITY_BY_ID = {item["id"]: item for item in ACTIVITIES}
+
+_BAND_LABEL = {"low": "Low", "normal": "Normal", "high": "High"}
+_BAND_CSS = {"low": "mm-band-low", "normal": "mm-band-normal", "high": "mm-band-high"}
+
+
+def heart_rate_band(bpm: Optional[float]) -> Optional[str]:
+    """Plain-language band for a finished reading: low, normal, or high.
+
+    A missing reading stays None so the card never claims a band it
+    does not have.
+    """
+    if bpm is None:
+        return None
+    value = float(bpm)
+    if value < _HR_LOW_MAX:
+        return "low"
+    if value > _HR_HIGH_MIN:
+        return "high"
+    return "normal"
+
+
+def heart_rate_suggestion(bpm: Optional[float]) -> Optional[str]:
+    """Activity to try for a high or low reading. None when normal.
+
+    A normal reading gets no suggestion; a high reading gets a calming
+    breathing activity and a low reading gets a gentle seated lift.
+    """
+    band = heart_rate_band(bpm)
+    if band == "high":
+        item = _ACTIVITY_BY_ID["slow_breathing"]
+        return (
+            f"Your heart rate is high. Try {item['name']} for "
+            f"{_minutes(item['default_duration_seconds'])}."
+        )
+    if band == "low":
+        item = _ACTIVITY_BY_ID["seated_energizer"]
+        return (
+            f"Your heart rate is low. Try {item['name']} to "
+            "gently get moving."
+        )
+    return None
+
+
+def _minutes(seconds: float) -> str:
+    """Whole-minute phrase for a suggestion, e.g. '2 minutes'."""
+    total = int(round(float(seconds)))
+    if total % 60 == 0 and total >= 60:
+        count = total // 60
+        return f"{count} minute" if count == 1 else f"{count} minutes"
+    return format_duration(total)
+
+
 def render_trend_graphs(
     trends: Optional[TenSecondTrends],
     *,
@@ -576,6 +635,14 @@ def render_trend_graphs(
         skin_value = None
     heart_count = _waiting_count(heart_waiting)
     skin_count = _waiting_count(skin_waiting)
+    heart_shown = (
+        heart_count is None
+        and heart_contact is not False
+        and heart_ready
+        and heart_value is not None
+    )
+    heart_band = heart_rate_band(heart_value) if heart_shown else None
+    heart_suggestion = heart_rate_suggestion(heart_value) if heart_shown else None
     heart_display = (
         heart_count if heart_count is not None else (
             "No contact" if heart_contact is False else (
@@ -619,6 +686,16 @@ def render_trend_graphs(
             "s" if heart_count is not None else ("" if heart_contact is False else "bpm"),
             heart_detail,
             "Wrist estimate from the last usable reading.",
+            badge=(
+                None
+                if heart_band is None
+                else (_BAND_LABEL[heart_band], _BAND_CSS[heart_band])
+            ),
+            extra=(
+                ""
+                if heart_suggestion is None
+                else f"<p class=\"mm-suggest\">{heart_suggestion}</p>"
+            ),
         )
         + _reading_card(
             "Skin response",
@@ -660,13 +737,19 @@ def _reading_detail(
     return f"Click the button, then wait {span} seconds."
 
 
-def _reading_card(title, css, value, unit, detail, note) -> str:
+def _reading_card(title, css, value, unit, detail, note, *, badge=None, extra="") -> str:
+    badge_html = (
+        ""
+        if badge is None
+        else f"<span class=\"mm-badge {badge[1]}\">{badge[0]}</span>"
+    )
     return (
         f"<section class=\"mm-card {css}\">"
-        f"<header><span class=\"mm-kicker\">{title}</span></header>"
+        f"<header><span class=\"mm-kicker\">{title}</span>{badge_html}</header>"
         f"<div class=\"mm-value\"><span class=\"mm-num\">{value}</span>"
         f"<span class=\"mm-unit\">{unit}</span></div>"
         f"<p class=\"mm-sub\">{detail}</p>"
+        f"{extra}"
         f"<p class=\"mm-note\">{note}</p>"
         "</section>"
     )
@@ -1347,6 +1430,19 @@ _CARD_STYLE = """
 }
 .mm-live { background: #dceee6; color: #1d6b45; }
 .mm-wait { background: #f3e4c8; color: #8a5a12; }
+.mm-band-normal { background: #dceee6; color: #1d6b45; }
+.mm-band-high { background: #f6ded4; color: #9a4a2c; }
+.mm-band-low { background: #dde7f3; color: #2c5578; }
+.mm-suggest {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #eef4f1;
+  border: 1px solid #d3dfda;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #1b2c29;
+}
 .mm-value {
   display: flex;
   align-items: baseline;

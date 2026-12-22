@@ -16,7 +16,9 @@ import pytest
 from app.dashboard.readouts import (
     TenSecondTrends,
     clicked_window_average,
+    heart_rate_band,
     heart_rate_readout,
+    heart_rate_suggestion,
     held_display_bpm,
     live_rolling_average,
     live_sitting_seconds,
@@ -472,6 +474,75 @@ def test_clicked_reading_shows_heart_rate_and_skin_response():
     )
     assert ">75<" in _card(html, "Heart rate")
     assert ">450<" in _card(html, "Skin response")
+
+
+def test_heart_rate_band_labels_low_normal_and_high():
+    assert heart_rate_band(None) is None
+    assert heart_rate_band(55.0) == "low"
+    assert heart_rate_band(60.0) == "normal"
+    assert heart_rate_band(72.0) == "normal"
+    assert heart_rate_band(100.0) == "normal"
+    assert heart_rate_band(101.0) == "high"
+
+
+def test_heart_rate_suggestion_only_for_high_and_low():
+    assert heart_rate_suggestion(None) is None
+    assert heart_rate_suggestion(72.0) is None
+    high = heart_rate_suggestion(115.0)
+    low = heart_rate_suggestion(52.0)
+    assert high is not None and "Slow paced breathing for 2 minutes" in high
+    assert low is not None and "Seated wake-up" in low
+
+
+def test_finished_heart_reading_shows_normal_band_without_a_suggestion():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=74.0, gsr=None, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert ">74<" in heart
+    assert "Normal" in heart
+    assert "mm-band-normal" in heart
+    assert "mm-suggest" not in heart
+
+
+def test_high_heart_reading_shows_high_band_and_a_suggestion():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=118.0, gsr=None, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "High" in heart
+    assert "mm-band-high" in heart
+    assert "Slow paced breathing" in heart
+
+
+def test_low_heart_reading_shows_low_band_and_a_suggestion():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=54.0, gsr=None, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "Low" in heart
+    assert "mm-band-low" in heart
+    assert "Seated wake-up" in heart
+
+
+def test_measuring_heart_card_has_no_band_or_suggestion_yet():
+    html = render_trend_graphs(
+        None,
+        heart_waiting=12.0,
+        skin_waiting=None,
+        heart_ready=False,
+        skin_ready=False,
+    )
+    heart = _card(html, "Heart rate")
+    assert "Measuring" in heart
+    assert "mm-band" not in heart
+    assert "mm-suggest" not in heart
 
 
 def test_live_rolling_average_uses_the_latest_ten_seconds():
