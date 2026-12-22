@@ -44,6 +44,7 @@ import streamlit.components.v1 as components
 
 from app.activities import build_guided_plan, pattern_label, pattern_names
 from app.config import (
+    ACTIVITIES,
     DATABASE_PATH,
     DEFAULT_FEELING,
     FEELINGS,
@@ -170,6 +171,28 @@ def _reset() -> None:
         st.session_state[key] = value
 
 
+def jump_to_activity(activity_id: str, *, minutes: int = 3) -> None:
+    """Land on the session picker with an activity already chosen.
+
+    The dashboard's high-reading suggestions call this so the student
+    arrives at the picker with the feeling, the time and the suggested
+    activity preselected; one click on Start session begins it. Any
+    session already in progress is left first. The activity must suit
+    the feeling's need or the picker falls back to letting MindMitra
+    choose, since a choice outside the list cannot be shown.
+    """
+    _reset()
+    feeling = DEFAULT_FEELING
+    need = FEELINGS[feeling]["need"]
+    suitable = {item["id"] for item in ACTIVITIES if need in item["needs"]}
+    st.session_state["guide_stage"] = "select"
+    st.session_state["guide_feeling"] = feeling
+    st.session_state["guide_minutes"] = min(15, max(1, int(minutes)))
+    st.session_state["guide_activity_pick"] = (
+        activity_id if activity_id in suitable else "auto"
+    )
+
+
 # ── public entry point ───────────────────────────────────────────────
 
 def render_guided_session(
@@ -284,10 +307,11 @@ def _render_select(
         format_func=lambda key: FEELINGS[key]["label"],
         label_visibility="collapsed",
         horizontal=True,
+        key="guide_feeling",
     )
     need = FEELINGS[feeling]["need"]
 
-    minutes = st.slider("Time available (minutes)", 1, 15, 3)
+    minutes = st.slider("Time available (minutes)", 1, 15, 3, key="guide_minutes")
 
     with st.expander("Session details"):
         student = _pick_student(service)

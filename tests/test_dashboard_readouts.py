@@ -17,6 +17,8 @@ from app.dashboard.readouts import (
     TenSecondTrends,
     clicked_window_average,
     gsr_band,
+    gsr_suggested_activity,
+    gsr_suggestion,
     heart_rate_band,
     heart_rate_readout,
     heart_rate_suggestion,
@@ -565,9 +567,20 @@ def test_finished_skin_reading_shows_adc_unit_and_normal_band():
     assert ">ADC<" in skin
     assert "Normal" in skin
     assert "mm-band-normal" in skin
+    assert "mm-suggest" not in skin
 
 
-def test_high_skin_reading_shows_high_band_without_an_activity_suggestion():
+def test_gsr_suggestion_only_for_a_high_reading():
+    assert gsr_suggested_activity(None) is None
+    assert gsr_suggested_activity(600.0) is None
+    assert gsr_suggested_activity(1800.0) == "box_breathing"
+    assert gsr_suggestion(None) is None
+    assert gsr_suggestion(600.0) is None
+    high = gsr_suggestion(1800.0)
+    assert high is not None and "Box breathing" in high
+
+
+def test_high_skin_reading_shows_high_band_and_suggests_an_activity():
     html = render_trend_graphs(
         TenSecondTrends(bpm=None, gsr=1800.0, steps=None, points=()),
         heart_ready=False,
@@ -577,7 +590,8 @@ def test_high_skin_reading_shows_high_band_without_an_activity_suggestion():
     assert ">1800<" in skin
     assert "High" in skin
     assert "mm-band-high" in skin
-    assert "mm-suggest" not in skin
+    assert "mm-suggest" in skin
+    assert "Box breathing" in skin
 
 
 def test_measuring_skin_card_has_no_band_yet():

@@ -619,6 +619,35 @@ def gsr_band(gsr: Optional[float]) -> Optional[str]:
     return "high" if float(gsr) >= _GSR_HIGH_MIN else "normal"
 
 
+# The pads see more sweat when the body is aroused, so a high reading
+# gets a calming breathing activity. It suits the relaxation need, which
+# is what the session picker shows for the default feeling.
+_GSR_ACTIVITY_ID = "box_breathing"
+
+
+def gsr_suggested_activity(gsr: Optional[float]) -> Optional[str]:
+    """Catalogue id of the activity for a high skin response, else None.
+
+    A normal reading suggests nothing; the id is what the dashboard's
+    button hands to the session picker.
+    """
+    if gsr_band(gsr) != "high":
+        return None
+    return _GSR_ACTIVITY_ID
+
+
+def gsr_suggestion(gsr: Optional[float]) -> Optional[str]:
+    """Sentence naming the activity for a high skin response, else None."""
+    activity_id = gsr_suggested_activity(gsr)
+    if activity_id is None:
+        return None
+    item = _ACTIVITY_BY_ID[activity_id]
+    return (
+        f"Your skin response is high. Try {item['name']} for "
+        f"{_minutes(item['default_duration_seconds'])}."
+    )
+
+
 def render_trend_graphs(
     trends: Optional[TenSecondTrends],
     *,
@@ -693,6 +722,7 @@ def render_trend_graphs(
         and skin_value is not None
     )
     skin_band = gsr_band(skin_value) if skin_shown else None
+    skin_suggestion = gsr_suggestion(skin_value) if skin_shown else None
     skin_unit = (
         "s"
         if skin_count is not None
@@ -739,6 +769,11 @@ def render_trend_graphs(
                 None
                 if skin_band is None
                 else (_BAND_LABEL[skin_band], _BAND_CSS[skin_band])
+            ),
+            extra=(
+                ""
+                if skin_suggestion is None
+                else f"<p class=\"mm-suggest\">{skin_suggestion}</p>"
             ),
         )
         + _steps_count_card(steps, sitting_seconds)

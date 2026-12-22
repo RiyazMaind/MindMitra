@@ -60,13 +60,14 @@ if _cached_app is not None and not hasattr(_cached_app, "__path__"):
 
 import streamlit as st
 
-from app.config import ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE
+from app.config import ACTIVITIES, ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE
 from app.dashboard.activity_tracker import ActivityTracker
 from app.dashboard.guided_capture import guided_device_window
-from app.dashboard.guided_ui import render_guided_session
+from app.dashboard.guided_ui import jump_to_activity, render_guided_session
 from app.dashboard.readouts import (
     TenSecondTrends,
     finish_click_measure,
+    gsr_suggested_activity,
     heart_contact_state,
     held_display_bpm,
     held_heart_measure,
@@ -93,6 +94,7 @@ from app.sensors.sources import BLE_DEVICE_NAME, BleSource, SerialSource, Simula
 
 _TRACE_SAMPLES = 4000  # a little over two minutes at 25 Hz
 _REFRESH_SECONDS = 0.5
+_ACTIVITY_NAMES = {item["id"]: item["name"] for item in ACTIVITIES}
 _RECONNECT_SECONDS = 3.0
 _STALE_SECONDS = 10.0
 _RATE_WINDOW_SECONDS = 5.0
@@ -555,6 +557,7 @@ def _render_activity_banner() -> None:
     """
     reader = _pool(_PORT, _BAUD).current()
     if reader is None:
+        st.session_state["gsr_suggest"] = None
         return
     warn_seconds = _break_reminder_seconds()
     snap = reader.snapshot()
@@ -648,6 +651,14 @@ def _render_activity_banner() -> None:
             heart_contact=heart_contact,
         )
     )
+    # The card can only hold plain text (st.html sanitises scripts and
+    # links away), so the clickable jump lives in a Streamlit button
+    # rendered by main() just below these cards.
+    st.session_state["gsr_suggest"] = (
+        gsr_suggested_activity(trends.gsr)
+        if trends is not None and skin_contact is not False
+        else None
+    )
 
     if activity.data_status is not DataStatus.OK and age is not None:
         st.info(
@@ -724,6 +735,15 @@ def main() -> None:
     _reader_for(source_choice)
 
     _render_activity_banner()
+
+    suggested = st.session_state.get("gsr_suggest")
+    if suggested and st.session_state.get("guide_stage") != "active":
+        st.button(
+            f"Start a {_ACTIVITY_NAMES.get(suggested, suggested)} session",
+            key="gsr_suggest_start",
+            on_click=jump_to_activity,
+            args=(suggested,),
+        )
 
     def _open_guided_window():
         return guided_device_window(
