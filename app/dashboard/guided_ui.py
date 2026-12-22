@@ -53,7 +53,13 @@ from app.config import (
 from app.pilot.consent import ConsentRequired, PilotSourceError
 from app.dashboard.guided_capture import WindowSourceChanged, require_same_source
 from app.dashboard.status import friendly_link_error
+from app.dashboard.activity_tracker import format_duration
 from app.dashboard.insights import build_session_insight, help_amount_sentence, trace_levels
+from app.dashboard.session_trace import (
+    collect_activity_samples,
+    render_session_graph,
+    session_trace_points,
+)
 from app.dashboard.service import DashboardService, StartedSession
 from app.database import Database
 from app.database.schema import migrate
@@ -147,6 +153,8 @@ _DEFAULTS = {
     "guide_demo": False,
     "guide_before_samples": None,
     "guide_after_samples": None,
+    "guide_session_samples": None,
+    "guide_finished_at": None,
 }
 
 _LIVE_WINDOW_SECONDS = 30.0
@@ -404,6 +412,8 @@ def _render_select(
         ss["guide_student"] = student.strip() or "student"
         ss["guide_before_samples"] = before_samples
         ss["guide_after_samples"] = None
+        ss["guide_session_samples"] = []
+        ss["guide_finished_at"] = None
         ss["guide_device"] = source is not None
         ss["guide_demo"] = start_mode == "demo"
         ss["guide_started"] = started
@@ -477,6 +487,14 @@ def _render_active(service: DashboardService, open_window, live_snapshot=None) -
 
     done_col, cancel_col = st.columns([2, 1])
     if done_col.button("Finished, give feedback", type="primary"):
+        finished_at = time.monotonic()
+        ss["guide_finished_at"] = finished_at
+        ss["guide_session_samples"] = _collect_session_samples(
+            live_snapshot,
+            ss.get("guide_session_samples"),
+            started_at=ss.get("guide_started_at"),
+            ended_at=finished_at,
+        )
         ss["guide_after_samples"] = _recent_samples(
             live_snapshot, not_before=ss.get("guide_started_at")
         )
@@ -502,7 +520,7 @@ def _render_feedback(service: DashboardService, open_window) -> None:
     st.markdown("### How was that?")
     st.caption(
         "Your answer says whether it helped. The summary puts that next to "
-        "how heart rate and GSR changed."
+        "how heart rate and skin response changed."
     )
 
     helped_label = st.radio(
@@ -619,9 +637,39 @@ def _window_level(window, group: str, field: str):
 
 @st.fragment(run_every=0.5)
 def _render_activity_monitor(live_snapshot) -> None:
-    """Collect readings during the activity without showing live numbers."""
+    """Keep collecting device readings while the activity is running."""
+    ss = st.session_state
+    ss["guide_session_samples"] = _collect_session_samples(
+        live_snapshot,
+        ss.get("guide_session_samples"),
+        started_at=ss.get("guide_started_at"),
+    )
     st.caption(
-        "Readings are collected during this activity and compared after you finish."
+        "The device is being read throughout this activity. "
+        "After you finish, a graph shows how the readings changed."
+    )
+
+
+def _collect_session_samples(
+    live_snapshot,
+    existing,
+    *,
+    started_at,
+    ended_at=None,
+) -> list:
+    """Copy new live samples into the activity trace."""
+    started = 0.0 if started_at is None else float(started_at)
+    if live_snapshot is None:
+        return list(existing or [])
+    try:
+        snap = live_snapshot() or {}
+    except Exception:
+        return list(existing or [])
+    return collect_activity_samples(
+        existing or [],
+        snap.get("trace") or [],
+        started_at=started,
+        ended_at=ended_at,
     )
 
 
@@ -729,16 +777,29 @@ def _render_insight(service: DashboardService, result) -> None:
             analysis.subjective.rating,
         )
     )
-    st.markdown("#### How this went")
-    st.markdown(insight.helped_sentence)
     if analysis.duration_seconds:
-        st.caption(f"About {analysis.duration_seconds} seconds.")
+        st.caption(f"About {format_duration(analysis.duration_seconds)}.")
 
-    st.markdown("#### What changed")
+    started_at = ss.get("guide_started_at")
+    finished_at = ss.get("guide_finished_at") or time.monotonic()
+    samples = ss.get("guide_session_samples") or []
+    if started_at is None:
+        points = ()
+        duration = 0.0
+    else:
+        duration = max(0.0, float(finished_at) - float(started_at))
+        points = session_trace_points(
+            samples,
+            started_at=float(started_at),
+            ended_at=float(finished_at),
+        )
+    _render_player(render_session_graph(points, duration_seconds=duration), height=420)
+
+    st.markdown("#### Before and after")
     if used_live:
         st.caption(
-            "Compared with the 30 seconds before you started, "
-            "and the last 30 seconds of the activity."
+            "The graph is the activity itself. These numbers compare "
+            "the 30 seconds before you started with the last 30 seconds."
         )
     if insight.steps_sentence:
         heart_col, gsr_col, steps_col = st.columns(3)
@@ -749,17 +810,18 @@ def _render_insight(service: DashboardService, result) -> None:
     gsr_col.markdown(insight.gsr_sentence)
 
     st.markdown("#### What has helped you before")
-    st.markdown(insight.past_sentence)
-    for item in insight.past:
-        st.caption(
-            f"{item.activity_name}: you said it helped "
-            f"{item.helped_count} of {item.tried_count} times."
-        )
+    if insight.past:
+        for item in insight.past:
+            st.markdown(
+                f"{item.activity_name} helped "
+                f"{item.helped_count} of {item.tried_count} times."
+            )
+    else:
+        st.markdown(insight.past_sentence)
 
-    extras = [line for line in insight.lines if line != insight.helped_sentence]
-    if extras:
+    if insight.lines:
         st.markdown("#### Insight")
-        for line in extras:
+        for line in insight.lines:
             st.markdown(line)
 
 

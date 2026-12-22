@@ -8,7 +8,13 @@ displayed heart rate, the same way a blank or non-finite value is.
 When the infrared stream actually pulses, the screen uses the median
 beat interval from that pulse, timed by the wearable clock when that
 clock is present, and only when a frequency check or a repeating-period
-check agrees.
+check agrees. If Bluetooth drops samples and the device clock does not
+skip the missing time, that clock is stretched onto the host window
+before the beats are timed. A slightly uneven beat can still publish
+when the peak intervals stay near one rate. If beat peaks are missing,
+a steady repeating period can still publish the rate when the frequency
+check agrees or lands on twice that period, and only when the peak
+intervals do not point at a different rate.
 The firmware BPM can jump by tens of beats after one missed or doubled
 crossing, and a nearly still wrist can still carry a firmware number
 near 130. A flat infrared level, as in the simulator, still uses the
@@ -57,7 +63,9 @@ _PULSE_FS = 25.0
 _PULSE_BAND_LO_HZ = 0.7
 _PULSE_BAND_HI_HZ = 3.5
 _PULSE_REFRACTORY_SECONDS = 0.35
-_PULSE_IBI_MAD_MAX = 0.08
+# A still wrist stays well under 0.08 s. During an activity the same
+# pulse can jitter to about 0.10 s and still keep a median near 60 bpm.
+_PULSE_IBI_MAD_MAX = 0.11
 # Welch bins on a 20-second window are 7.5 bpm apart, and a 25 Hz beat
 # interval can land one step away from the peak. 10 bpm covers that.
 # A sitting pulse can also split the spectrum, so a thin peak still
@@ -67,9 +75,20 @@ _PULSE_AGREE_BPM = 10.0
 _PULSE_REPEAT_AGREE_BPM = 8.0
 _PULSE_REPEAT_PEAK = 0.20
 # A sitting wrist pulse on this sensor can land near 27 counts after
-# the bandpass. Noise that invents a beat sits nearer 15, so 22 keeps
-# the noise out and still accepts the weaker real pulse.
-_PULSE_MIN_AC = 22.0
+# the bandpass. A live Bluetooth pulse during an activity can sit near
+# 19 while the beat checks still agree. Noise that invents a beat sits
+# nearer 15, so 18 keeps the noise out and still accepts the weaker
+# real pulse.
+_PULSE_MIN_AC = 18.0
+# During an activity the same wrist pulse can fall to about 15 counts.
+# That is also where invented noise sits, so a weaker window is used
+# only when the beat stays near the rate already on screen.
+_PULSE_WEAK_AC = 15.0
+_PULSE_NEAR_BPM = 12.0
+# A healthy Bluetooth window keeps device time within a few percent of
+# the host window. Dropped samples can leave the device clock near 0.67
+# of the host span while each step is still 40 ms.
+_PULSE_CLOCK_RATIO_MIN = 0.96
 _DISPLAY_HOLD_SECONDS = 4.0
 _USE_BPM_FIELD = object()
 
@@ -459,6 +478,7 @@ def live_rolling_average(
     *,
     bpm_min: float = QUALITY["bpm_min"],
     bpm_max: float = QUALITY["bpm_max"],
+    near_bpm: Optional[float] = None,
 ) -> TrendPoint:
     """Average heart rate and skin response over the latest live window.
 
@@ -473,7 +493,7 @@ def live_rolling_average(
         row for row in (samples or ())
         if start <= _sample_time(row) <= end
     ]
-    return _bucket(chunk, bpm_min=bpm_min, bpm_max=bpm_max)
+    return _bucket(chunk, bpm_min=bpm_min, bpm_max=bpm_max, near_bpm=near_bpm)
 
 
 def held_display_bpm(
@@ -536,17 +556,16 @@ def render_trend_graphs(
 ) -> str:
     """Heart rate and skin response after a click, plus walked steps and sitting time."""
     if heart_ready is None:
-        heart_ready = trends is not None and not monitoring
+        heart_ready = trends is not None
     if skin_ready is None:
-        skin_ready = trends is not None and not monitoring
+        skin_ready = trends is not None
     if monitoring:
         heart_waiting = None
         skin_waiting = None
-        # Live averages stay off the cards. A finished measure stays up.
-        if not heart_ready:
-            heart_ready = False
-        if not skin_ready:
-            skin_ready = False
+        if trends is not None and trends.bpm is not None:
+            heart_ready = True
+        if trends is not None and trends.gsr is not None:
+            skin_ready = True
     heart_value = None if trends is None else trends.bpm
     skin_value = None if trends is None else trends.gsr
     if heart_contact is False:
@@ -631,7 +650,7 @@ def _reading_detail(
     seconds: float = _DISPLAY_SECONDS,
 ) -> str:
     if monitoring:
-        return "Collected during this activity."
+        return "Live during this activity."
     if waiting is not None:
         left = _waiting_count(waiting)
         return f"Measuring... {left}s left"
@@ -717,6 +736,19 @@ def _pulse_series(chunk: Sequence[dict]):
     gaps = [device[index][0] - device[index - 1][0] for index in range(1, len(device))]
     if not gaps or min(gaps) < 0.0 or max(gaps) > 0.45:
         return host
+    host_span = host[-1][0] - host[0][0]
+    device_span = device[-1][0] - device[0][0]
+    if (
+        host_span > 0.0
+        and device_span > 0.0
+        and device_span < (_PULSE_CLOCK_RATIO_MIN * host_span)
+    ):
+        # The wearable clock counted received samples, not elapsed time.
+        # Stretch it onto the host window so the beat interval stays in
+        # real seconds.
+        scale = host_span / device_span
+        origin = device[0][0]
+        device = [(origin + (stamp - origin) * scale, ir) for stamp, ir in device]
     return device
 
 
@@ -742,7 +774,13 @@ def _valid_gsr(value) -> Optional[float]:
     return gsr
 
 
-def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPoint:
+def _bucket(
+    chunk: Sequence[dict],
+    *,
+    bpm_min: float,
+    bpm_max: float,
+    near_bpm: Optional[float] = None,
+) -> TrendPoint:
     if not chunk:
         return TrendPoint(None, None, None)
     conductances = []
@@ -758,7 +796,7 @@ def _bucket(chunk: Sequence[dict], *, bpm_min: float, bpm_max: float) -> TrendPo
         if step > 0:
             steps += step
     return TrendPoint(
-        window_heart_rate(chunk, bpm_min=bpm_min, bpm_max=bpm_max),
+        window_heart_rate(chunk, bpm_min=bpm_min, bpm_max=bpm_max, near_bpm=near_bpm),
         None if not conductances else float(statistics.mean(conductances)),
         steps,
     )
@@ -770,6 +808,7 @@ def window_heart_rate(
     bpm_min: float = QUALITY["bpm_min"],
     bpm_max: float = QUALITY["bpm_max"],
     firmware: str = "mean",
+    near_bpm: Optional[float] = None,
 ) -> Optional[float]:
     """Heart rate for one window: pulse timing, or the BPM field if IR is flat.
 
@@ -794,7 +833,7 @@ def window_heart_rate(
             )
         if bpm is not None:
             beats.append(bpm)
-    pulse = _pulse_bpm(chunk)
+    pulse = _pulse_bpm(chunk, near_bpm=near_bpm)
     if pulse is _USE_BPM_FIELD:
         if not beats:
             return None
@@ -804,7 +843,7 @@ def window_heart_rate(
     return pulse
 
 
-def _pulse_bpm(chunk: Sequence[dict]):
+def _pulse_bpm(chunk: Sequence[dict], near_bpm: Optional[float] = None):
     """Median pulse rate from infrared, or a flag to use the BPM field.
 
     Heart rate is 60 divided by the median interval between systolic
@@ -813,9 +852,16 @@ def _pulse_bpm(chunk: Sequence[dict]):
     host receive time and warps the beat interval. A frequency check
     or a repeating-period check must agree. Intervals far from the
     median are dropped so a dicrotic notch or a motion spike cannot
-    double the rate. Returns ``_USE_BPM_FIELD`` when infrared is
-    missing or flat. Returns None when a waveform is present but too
-    few consistent beats remain.
+    double the rate. A consistent beat interval can still publish when
+    the frequency check and the repeating period have locked onto a
+    different rate, as long as the peak-interval median agrees with
+    that beat. When peak timing is missing, the frequency check and
+    the repeating-period check can still publish the rate if they
+    agree with each other and the peak-interval median does not point
+    elsewhere. A steady repeating period can also publish the rate
+    when the frequency peak doubles. Returns ``_USE_BPM_FIELD``
+    when infrared is missing or flat. Returns None when a waveform is
+    present but too few consistent beats remain.
     """
     series = _pulse_series(chunk)
     if len(series) < 8:
@@ -835,26 +881,79 @@ def _pulse_bpm(chunk: Sequence[dict]):
     if filtered is None:
         return None
     ac = float(np.percentile(filtered, 90) - np.percentile(filtered, 10))
-    if ac < _PULSE_MIN_AC:
+    weak = ac < _PULSE_MIN_AC
+    if ac < _PULSE_WEAK_AC or (weak and near_bpm is None):
         return None
 
     timed = _ibi_heart_rate(filtered, _PULSE_FS)
-    if timed is None or timed < _DISPLAY_BPM_MIN or timed > _PULSE_BPM_MAX:
-        return None
     spectral, share = _spectral_heart_rate(filtered, _PULSE_FS)
+    repeated, peak = _repeat_heart_rate(filtered, _PULSE_FS)
+    peak_median = _peak_median_bpm(filtered, _PULSE_FS)
+    if timed is not None and _DISPLAY_BPM_MIN <= timed <= _PULSE_BPM_MAX:
+        if (
+            spectral is not None
+            and share >= _PULSE_SPECTRAL_SHARE
+            and abs(timed - spectral) <= _PULSE_AGREE_BPM
+        ):
+            rate = float(timed)
+            if weak and abs(rate - float(near_bpm)) > _PULSE_NEAR_BPM:
+                return None
+            return rate
+        if (
+            repeated is not None
+            and peak >= _PULSE_REPEAT_PEAK
+            and abs(timed - repeated) <= _PULSE_REPEAT_AGREE_BPM
+        ):
+            rate = float(timed)
+            if weak and abs(rate - float(near_bpm)) > _PULSE_NEAR_BPM:
+                return None
+            return rate
+        if (
+            peak_median is not None
+            and abs(timed - peak_median) <= _PULSE_AGREE_BPM
+            and (
+                repeated is None
+                or abs(timed - repeated) <= 20.0
+            )
+        ):
+            rate = float(timed)
+            if weak and abs(rate - float(near_bpm)) > _PULSE_NEAR_BPM:
+                return None
+            return rate
+        return None
+    if (
+        repeated is None
+        or peak < _PULSE_REPEAT_PEAK
+        or not (_DISPLAY_BPM_MIN <= repeated <= _PULSE_BPM_MAX)
+    ):
+        return None
     if (
         spectral is not None
         and share >= _PULSE_SPECTRAL_SHARE
-        and abs(timed - spectral) <= _PULSE_AGREE_BPM
+        and abs(spectral - repeated) <= _PULSE_AGREE_BPM
     ):
-        return float(timed)
-    repeated, peak = _repeat_heart_rate(filtered, _PULSE_FS)
+        # A strong repeat can stand even when the peak intervals are messy.
+        # A weak repeat near 45 bpm during motion is not the wrist beat
+        # when those peak intervals sit somewhere else.
+        if (
+            peak < 0.40
+            and peak_median is not None
+            and abs(peak_median - repeated) > _PULSE_AGREE_BPM
+        ):
+            return None
+        rate = float(repeated)
+        if weak and abs(rate - float(near_bpm)) > _PULSE_NEAR_BPM:
+            return None
+        return rate
     if (
-        repeated is not None
-        and peak >= _PULSE_REPEAT_PEAK
-        and abs(timed - repeated) <= _PULSE_REPEAT_AGREE_BPM
+        spectral is not None
+        and share >= _PULSE_SPECTRAL_SHARE
+        and abs(spectral - (2.0 * repeated)) <= _PULSE_AGREE_BPM
     ):
-        return float(timed)
+        rate = float(repeated)
+        if weak and abs(rate - float(near_bpm)) > _PULSE_NEAR_BPM:
+            return None
+        return rate
     return None
 
 
@@ -887,6 +986,28 @@ def _bandpass_pulse(wave: np.ndarray, fs: float) -> Optional[np.ndarray]:
         return filtfilt(b, a, wave)
     except ValueError:
         return None
+
+
+def _peak_median_bpm(wave: np.ndarray, fs: float) -> Optional[float]:
+    """Median peak-interval rate, even when the beats are a little uneven."""
+    best = None
+    distance = max(1, int(round(_PULSE_REFRACTORY_SECONDS * fs)))
+    for sign in (1.0, -1.0):
+        signal = sign * wave
+        span = float(np.percentile(signal, 90) - np.percentile(signal, 10))
+        prominence = max(0.2 * span, 1e-6)
+        peaks, _props = find_peaks(signal, distance=distance, prominence=prominence)
+        if len(peaks) < _PULSE_MIN_INTERVALS + 1:
+            continue
+        intervals = np.diff(peaks) / fs
+        intervals = intervals[(intervals >= 0.33) & (intervals <= 1.33)]
+        if len(intervals) < _PULSE_MIN_INTERVALS:
+            continue
+        rate = 60.0 / float(np.median(intervals))
+        score = len(intervals)
+        if best is None or score > best[0]:
+            best = (score, rate)
+    return None if best is None else float(best[1])
 
 
 def _ibi_heart_rate(wave: np.ndarray, fs: float) -> Optional[float]:

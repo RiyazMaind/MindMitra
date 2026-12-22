@@ -40,8 +40,9 @@ def test_a_students_report_shows_that_feeling_activity_and_reading_change(tmp_pa
     assert item.activity_name == started.activity.name
     assert item.helped_sentence.startswith("You said this helped.")
     assert "Heart rate" in item.helped_sentence
-    assert "GSR" in item.helped_sentence
+    assert "Skin response" in item.helped_sentence
     assert "not proof" not in item.helped_sentence.lower()
+    assert "did not move the same way" not in item.helped_sentence.lower()
     db.close()
 
 

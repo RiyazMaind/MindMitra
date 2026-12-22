@@ -2,13 +2,12 @@
 
 The top of the page is three cards. Heart rate and skin response each
 have a button: click Heart rate and wait 20 seconds, or click Skin
-response and wait 10 seconds, then the card shows that window's average. During an activity those two cards keep the last finished
-measure while the samples are collected for the after-session comparison. There are
-no graphs. The third card shows steps walked and how long the student
-has been sitting at the same place.
-There is no raw sample table.  Below the cards, the guided
-session walks
-the student through a recommended activity.  See
+response and wait 10 seconds, then the card shows that window's average.
+During an activity those two cards keep updating from the device. After
+the session, a graph shows how the readings changed. The third card
+shows steps walked and how long the student has been sitting at the
+same place. There is no raw sample table. Below the cards, the guided
+session walks the student through a recommended activity. See
 :mod:`app.dashboard.readouts` and :mod:`app.dashboard.guided_ui`.
 
 The sidebar picks the live data source: a built-in simulator (demo scenes,
@@ -69,7 +68,7 @@ from app.dashboard.readouts import (
     TenSecondTrends,
     finish_click_measure,
     heart_contact_state,
-    held_activity_measure,
+    held_display_bpm,
     held_heart_measure,
     held_skin_measure,
     live_rolling_average,
@@ -509,34 +508,6 @@ def _reader_for(choice: str) -> _LiveReader:
     )
 
 
-def _hold_activity_measure(prefix: str, trace, now: float, field: str, window: float) -> None:
-    """Keep the last finished measure on screen while an activity runs.
-
-    If that card has no measure yet, the first usable window is kept.
-    Later live averages stay off the card.
-    """
-    previous = st.session_state.get(f"{prefix}_{field}")
-    if field == "gsr":
-        previous = held_skin_measure(previous, trace, now)
-        if previous is None:
-            st.session_state[f"{prefix}_{field}"] = None
-            st.session_state[f"{prefix}_ready"] = False
-    if field == "bpm":
-        previous = held_heart_measure(previous, trace, now)
-        if previous is None:
-            st.session_state[f"{prefix}_{field}"] = None
-            st.session_state[f"{prefix}_ready"] = False
-    current = None
-    if previous is None:
-        rolled = live_rolling_average(trace, now, window=window)
-        current = getattr(rolled, field)
-    value = held_activity_measure(previous, current)
-    if value is None:
-        return
-    st.session_state[f"{prefix}_{field}"] = value
-    st.session_state[f"{prefix}_ready"] = True
-
-
 def _finish_reading(prefix: str, trace, now: float, field: str, window: float):
     """Keep a click waiting until the reading window has passed, then store the average."""
     started = st.session_state.get(f"{prefix}_started")
@@ -576,10 +547,11 @@ def _render_activity_banner() -> None:
     """Button-started heart rate and GSR, live steps and sitting time.
 
     Heart rate waits 20 seconds, skin response waits 10 seconds, then
-    each card shows that window's average. Steps and sitting time keep updating. The reminder fires
-    once per sitting interval (docs/MOVEMENT_SESSION.md). The pool can
-    replace the reader when another tab changes source, so this always
-    reads the current reader rather than one captured earlier.
+    each card shows that window's average. During an activity the cards
+    keep updating from the device. Steps and sitting time keep updating.
+    The reminder fires once per sitting interval (docs/MOVEMENT_SESSION.md).
+    The pool can replace the reader when another tab changes source, so
+    this always reads the current reader rather than one captured earlier.
     """
     reader = _pool(_PORT, _BAUD).current()
     if reader is None:
@@ -609,20 +581,39 @@ def _render_activity_banner() -> None:
         st.session_state["hr_ready"] = False
     monitoring = st.session_state.get("guide_stage") == "active"
     if monitoring:
-        _hold_activity_measure("hr", trace, now, "bpm", _HEART_SECONDS)
-        _hold_activity_measure("skin", trace, now, "gsr", _SKIN_SECONDS)
         heart_waiting = None
         skin_waiting = None
-        trends = None
-        if st.session_state.get("hr_ready") or st.session_state.get("skin_ready"):
-            trends = TenSecondTrends(
-                bpm=st.session_state.get("hr_bpm") if st.session_state.get("hr_ready") else None,
-                gsr=st.session_state.get("skin_gsr") if st.session_state.get("skin_ready") else None,
-                steps=None,
-                points=(),
+        heart_roll = live_rolling_average(
+            trace,
+            now,
+            window=_HEART_SECONDS,
+            near_bpm=st.session_state.get("hr_live_bpm"),
+        )
+        skin_roll = live_rolling_average(trace, now, window=_SKIN_SECONDS)
+        heart_bpm = None if heart_contact is False else heart_roll.bpm
+        if heart_contact is False:
+            st.session_state["hr_live_bpm"] = None
+            st.session_state["hr_live_at"] = None
+        else:
+            held_live = held_display_bpm(
+                heart_bpm,
+                st.session_state.get("hr_live_bpm"),
+                st.session_state.get("hr_live_at"),
+                now,
             )
-        heart_ready = bool(st.session_state.get("hr_ready")) and st.session_state.get("hr_bpm") is not None
-        skin_ready = bool(st.session_state.get("skin_ready")) and st.session_state.get("skin_gsr") is not None
+            if heart_bpm is not None:
+                st.session_state["hr_live_bpm"] = heart_bpm
+                st.session_state["hr_live_at"] = now
+            heart_bpm = held_live
+        skin_gsr = None if skin_contact is False else skin_roll.gsr
+        trends = TenSecondTrends(
+            bpm=heart_bpm,
+            gsr=skin_gsr,
+            steps=None,
+            points=(),
+        )
+        heart_ready = heart_bpm is not None
+        skin_ready = skin_gsr is not None
     else:
         heart_col, skin_col = st.columns(2)
         if heart_col.button("Heart rate", key="measure_heart"):

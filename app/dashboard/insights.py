@@ -93,28 +93,30 @@ def build_session_insight(
         gsr_after=gsr_after,
     )
     heart_sentence = _change_sentence(
-        "Heart-rate median",
+        "Heart rate",
         heart_before,
         heart_after,
         "bpm",
         missing="Heart rate could not be compared. One of the windows had no steady beat.",
     )
     gsr_sentence = _change_sentence(
-        "GSR median",
+        "Skin response",
         gsr_before,
         gsr_after,
-        "ADC",
-        missing="GSR could not be compared.",
+        "",
+        missing="Skin response could not be compared.",
     )
     past = _past_help(history, activity_names)
     past_sentence = _past_sentence(past, earlier_count=_earlier_count(history))
     steps_sentence = _steps_sentence(steps_before, steps_after)
     lines = _lines(
         activity_id=activity_id,
+        activity_name=activity_name,
         helped=helped,
-        helped_sentence=helped_sentence,
         heart_before=heart_before,
         heart_after=heart_after,
+        gsr_before=gsr_before,
+        gsr_after=gsr_after,
         comparison_steady=comparison_steady,
         past=past,
     )
@@ -155,24 +157,21 @@ def _result_sentence(
     elif heart == "lower":
         parts.append(
             "Heart rate was lower at the end, "
-            f"{_fmt(heart_before)} to {_fmt(heart_after)} bpm."
+            f"from {_fmt(heart_before)} to {_fmt(heart_after)} bpm."
         )
     else:
         parts.append(
             "Heart rate was higher at the end, "
-            f"{_fmt(heart_before)} to {_fmt(heart_after)} bpm."
+            f"from {_fmt(heart_before)} to {_fmt(heart_after)} bpm."
         )
-    if heart in ("lower", "higher") and (
-        (helped is True and heart == "higher")
-        or (helped is False and heart == "lower")
-    ):
-        parts.append("That reading did not move the same way as your answer.")
     if gsr_before is None or gsr_after is None:
-        parts.append("GSR could not be compared.")
+        parts.append("Skin response could not be compared.")
     elif _shift(gsr_before, gsr_after) == "same":
-        parts.append(f"GSR stayed about the same, {_fmt(gsr_after)}.")
+        parts.append(f"Skin response stayed about the same, {_fmt(gsr_after)}.")
     else:
-        parts.append(f"GSR went from {_fmt(gsr_before)} to {_fmt(gsr_after)}.")
+        parts.append(
+            f"Skin response went from {_fmt(gsr_before)} to {_fmt(gsr_after)}."
+        )
     return " ".join(parts)
 
 
@@ -198,11 +197,13 @@ def _change_sentence(
     if before is None or after is None:
         return missing
     delta = after - before
+    unit_text = f" {unit}" if unit else ""
     if abs(delta) < 0.5:
-        return f"{label} stayed about the same, {_fmt(before)} {unit}."
+        return f"{label} stayed about the same, {_fmt(before)}{unit_text}."
+    direction = "higher" if delta > 0 else "lower"
     return (
-        f"{label} went from {_fmt(before)} to {_fmt(after)} {unit} "
-        f"({delta:+.0f})."
+        f"{label} went from {_fmt(before)} to {_fmt(after)}{unit_text}, "
+        f"{abs(delta):.0f} {direction}."
     )
 
 
@@ -213,10 +214,11 @@ def _steps_sentence(before: Optional[int], after: Optional[int]) -> str:
         return "Steps could not be compared."
     delta = int(after) - int(before)
     if delta == 0:
-        return f"Steps stayed about the same, {int(before)} in that window."
+        return f"Steps stayed about the same, {int(before)}."
+    direction = "more" if delta > 0 else "fewer"
     return (
-        f"Steps went from {int(before)} to {int(after)} in that window "
-        f"({delta:+d})."
+        f"Steps went from {int(before)} to {int(after)}, "
+        f"{abs(delta)} {direction}."
     )
 
 
@@ -282,40 +284,33 @@ def _past_sentence(past: Sequence[PastHelp], *, earlier_count: int) -> str:
             "You have earlier sessions, and you have not yet said "
             "one of them helped."
         )
-    lead = past[0]
-    sentence = (
-        f"In the past you said {lead.activity_name} helped "
-        f"{lead.helped_count} of {lead.tried_count} times."
+    return " ".join(
+        f"{item.activity_name} helped {item.helped_count} of {item.tried_count} times."
+        for item in past
     )
-    if len(past) > 1:
-        others = ", ".join(
-            f"{item.activity_name} ({item.helped_count} of {item.tried_count})"
-            for item in past[1:3]
-        )
-        sentence += f" Also {others}."
-    return sentence
 
 
 def _lines(
     *,
     activity_id: str,
+    activity_name: str,
     helped: Optional[bool],
-    helped_sentence: str,
     heart_before: Optional[float],
     heart_after: Optional[float],
+    gsr_before: Optional[float],
+    gsr_after: Optional[float],
     comparison_steady: bool,
     past: Sequence[PastHelp],
 ) -> list:
-    lines = [helped_sentence]
-    if heart_before is not None and heart_after is not None:
-        lines.append(
-            "The heart-rate change is a description of the two windows, "
-            "not proof the activity caused it. Your answer is what says "
-            "whether it helped."
-        )
+    lines = [_session_takeaway(
+        activity_name=activity_name,
+        helped=helped,
+        heart=_shift(heart_before, heart_after),
+        gsr=_shift(gsr_before, gsr_after),
+    )]
     if not comparison_steady:
         lines.append(
-            "Wrist movement made this sensor comparison less steady, "
+            "Wrist movement made this comparison less steady, "
             "so treat the before and after numbers as a rough description."
         )
     matched = next((item for item in past if item.activity_id == activity_id), None)
@@ -324,17 +319,86 @@ def _lines(
             f"You have said {matched.activity_name} helped before, "
             f"{matched.helped_count} of {matched.tried_count} times."
         )
-    elif past and helped is True:
-        lines.append(
-            f"The activity you have most often said helped is "
-            f"{past[0].activity_name}."
-        )
-    elif past and helped is False:
-        lines.append(
-            "You said this one did not help. "
-            f"In earlier sessions you said {past[0].activity_name} helped more often."
-        )
+    elif past:
+        reliable = _most_reliable(past)
+        if helped is False:
+            lines.append(
+                f"You said this one did not help. {_reliable_sentence(reliable)}"
+            )
+        elif matched is None:
+            lines.append(_reliable_sentence(reliable))
     return lines
+
+
+def _session_takeaway(
+    *,
+    activity_name: str,
+    helped: Optional[bool],
+    heart: Optional[str],
+    gsr: Optional[str],
+) -> str:
+    if helped is True:
+        lead = f"You said {activity_name} helped."
+    elif helped is False:
+        lead = f"You said {activity_name} did not help."
+    else:
+        lead = f"You said {activity_name} helped a little."
+    reading = _reading_clause(heart, gsr)
+    if not reading:
+        return lead
+    return f"{lead} {reading}"
+
+
+def _reading_clause(heart: Optional[str], gsr: Optional[str]) -> str:
+    bits = []
+    if heart == "higher":
+        bits.append(
+            "Heart rate was higher at the end than just before you started"
+        )
+    elif heart == "lower":
+        bits.append(
+            "Heart rate was lower at the end than just before you started"
+        )
+    elif heart == "same":
+        bits.append("Heart rate stayed about the same")
+    if gsr == "higher":
+        bits.append("skin response was higher")
+    elif gsr == "lower":
+        bits.append("skin response was lower")
+    elif gsr == "same":
+        bits.append("skin response stayed about the same")
+    if not bits:
+        return ""
+    if len(bits) == 1:
+        return bits[0] + "."
+    return bits[0] + ", and " + bits[1] + "."
+
+
+def _most_reliable(past: Sequence[PastHelp]) -> PastHelp:
+    return sorted(
+        past,
+        key=lambda item: (
+            -(item.helped_count / item.tried_count),
+            -item.helped_count,
+            item.activity_name,
+        ),
+    )[0]
+
+
+def _reliable_sentence(item: PastHelp) -> str:
+    if item.helped_count == item.tried_count:
+        if item.tried_count == 1:
+            return f"{item.activity_name} helped the one time you tried it."
+        if item.tried_count == 2:
+            return f"{item.activity_name} helped both times you tried it."
+        return (
+            f"{item.activity_name} helped all {item.tried_count} times "
+            "you tried it."
+        )
+    return (
+        f"{item.activity_name} helped {item.helped_count} of "
+        f"{item.tried_count} times."
+    )
 
 
 def trace_levels(

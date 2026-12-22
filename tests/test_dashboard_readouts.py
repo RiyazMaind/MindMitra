@@ -496,28 +496,9 @@ def test_live_rolling_average_stays_blank_when_the_window_has_no_beat():
     assert view.gsr == 405.0
 
 
-def test_activity_cards_do_not_show_live_readings():
+def test_activity_cards_show_live_readings_while_monitoring():
     html = render_trend_graphs(
         TenSecondTrends(bpm=72.0, gsr=410, steps=None, points=()),
-        steps=3,
-        sitting_seconds=8.0,
-        monitoring=True,
-    )
-    heart = _card(html, "Heart rate")
-    skin = _card(html, "Skin response")
-    assert ">72<" not in heart
-    assert ">410<" not in skin
-    assert "Live during this activity" not in html
-    assert "Collected during this activity" in heart
-    assert "Collected during this activity" in skin
-    assert "Click the button" not in html
-    assert "mm-spark" not in html
-    assert "mm-bar" not in html
-
-
-def test_activity_cards_keep_the_last_finished_measure():
-    html = render_trend_graphs(
-        TenSecondTrends(bpm=75.0, gsr=312, steps=None, points=()),
         steps=3,
         sitting_seconds=8.0,
         heart_ready=True,
@@ -526,12 +507,32 @@ def test_activity_cards_keep_the_last_finished_measure():
     )
     heart = _card(html, "Heart rate")
     skin = _card(html, "Skin response")
-    assert ">75<" in heart
-    assert ">312<" in skin
-    assert "—" not in heart
-    assert "—" not in skin
-    assert "Collected during this activity" in heart
-    assert "Collected during this activity" in skin
+    assert ">72<" in heart
+    assert ">410<" in skin
+    assert "Live during this activity" in heart
+    assert "Live during this activity" in skin
+    assert "Click the button" not in html
+    assert "mm-spark" not in html
+    assert "mm-bar" not in html
+
+
+def test_activity_cards_stay_blank_until_a_live_reading_arrives():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=None, gsr=None, steps=None, points=()),
+        steps=3,
+        sitting_seconds=8.0,
+        heart_ready=False,
+        skin_ready=False,
+        monitoring=True,
+    )
+    heart = _card(html, "Heart rate")
+    skin = _card(html, "Skin response")
+    assert "—" in heart
+    assert "—" in skin
+    assert "Live during this activity" in heart
+    assert "Live during this activity" in skin
+    assert ">0<" not in heart
+    assert ">0<" not in skin
 
 
 def test_unknown_sitting_time_stays_blank_not_zero():
@@ -656,6 +657,161 @@ def test_live_sitting_pulse_reports_heart_rate_when_the_frequency_peak_is_thin()
     assert view.bpm == pytest.approx(75.0, abs=4.0)
     assert view.bpm != pytest.approx(53.6, abs=3.0)
     assert view.gsr == pytest.approx(810.0, abs=30.0)
+
+
+def test_live_activity_pulse_keeps_heart_rate_when_beat_peaks_are_unclear():
+    """A live Bluetooth wrist can repeat near 60 bpm while peak timing fails.
+
+    During an activity the card follows that repeating pulse. A missing
+    beat-interval reading stays usable when the frequency check and the
+    repeating-period check agree. The firmware number is not used.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 12.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(58.0, abs=5.0)
+    assert view.bpm != pytest.approx(125.0, abs=8.0)
+
+
+def test_live_activity_pulse_keeps_a_consistent_beat_when_the_pulse_is_a_little_weak():
+    """The same live wrist pulse can sit just under the old amplitude gate.
+
+    Beat timing, the frequency check, and the repeating period still agree,
+    so the activity card keeps that heart rate.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 20.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(58.0, abs=5.0)
+    assert view.bpm != pytest.approx(125.0, abs=8.0)
+
+
+def test_live_activity_pulse_follows_the_repeating_period_when_the_spectrum_doubles():
+    """A live activity pulse can keep a steady repeat near 60 bpm.
+
+    The frequency peak may jump to twice that rate, and beat peaks may
+    disappear. The card follows the repeating period, not the firmware
+    number near 125.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 34.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(58.0, abs=5.0)
+    assert view.bpm != pytest.approx(125.0, abs=8.0)
+
+
+def test_live_activity_pulse_keeps_sixty_when_the_repeat_locks_near_forty_five():
+    """A live activity pulse can keep beat intervals near 60 bpm.
+
+    The repeating period and the frequency peak may both sit near 45.
+    The card follows the beat intervals, not that slower lock.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_half.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 22.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(60.0, abs=5.0)
+    assert view.bpm != pytest.approx(45.5, abs=2.0)
+
+
+def test_live_activity_pulse_keeps_an_agreeing_beat_when_the_wave_is_a_little_small():
+    """A live activity pulse can sit just under amplitude 20.
+
+    Beat timing, the frequency check, and the repeating period still agree
+    near 65 bpm, so the activity card keeps that heart rate.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_weak_agree.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 42.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(65.0, abs=5.0)
+
+
+def test_live_activity_pulse_does_not_publish_forty_five_when_motion_breaks_the_beats():
+    """Wrist motion can make the repeating period sit near 45 bpm.
+
+    The beat intervals are no longer consistent, so the card does not
+    publish that slower lock as the heart rate.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_motion.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 32.0
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm is None or view.bpm == pytest.approx(62.0, abs=6.0)
+    assert view.bpm != pytest.approx(45.5, abs=2.0)
+
+
+def test_live_activity_pulse_recovers_when_bluetooth_drops_samples_without_clock_gaps():
+    """Bluetooth can drop wrist samples while the device clock still steps by 40 ms.
+
+    The 20-second window then holds only about 13 seconds of device time.
+    The card still reports the wrist pulse near 60 bpm, not a blank.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_dropped.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[-1]["t"]
+    view = live_rolling_average(samples, now, window=20.0)
+    assert view.bpm == pytest.approx(58.0, abs=6.0)
+
+
+def test_live_activity_pulse_keeps_the_recent_beat_when_the_wave_gets_weaker():
+    """During an activity the wrist pulse can drop under the usual amplitude.
+
+    The repeating period and the frequency check still agree near 62 bpm.
+    Once that beat is already on screen, the card keeps it instead of
+    going blank. A weak window with no recent beat stays blank.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_weak_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[-1]["t"]
+    kept = live_rolling_average(samples, now, window=20.0, near_bpm=62.5)
+    blank = live_rolling_average(samples, now, window=20.0)
+    assert kept.bpm == pytest.approx(62.5, abs=5.0)
+    assert blank.bpm is None
+
+
+def test_live_activity_pulse_follows_the_repeat_when_beat_timing_jumps():
+    """A weaker activity window can time beats near 100 bpm.
+
+    The frequency check and the repeating period still agree near 62 bpm.
+    The card follows that repeating pulse, not the jumped beat interval.
+    """
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "wrist_pulse_live_activity_weak_blank.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    now = samples[0]["t"] + 36.0
+    view = live_rolling_average(samples, now, window=20.0, near_bpm=62.5)
+    assert view.bpm == pytest.approx(62.5, abs=5.0)
+    assert view.bpm != pytest.approx(100.0, abs=6.0)
 
 
 def test_weak_wrist_noise_does_not_show_the_firmware_bpm():

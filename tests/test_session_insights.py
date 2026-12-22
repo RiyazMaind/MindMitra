@@ -30,14 +30,16 @@ def test_shows_heart_rate_and_gsr_change_and_the_students_answer():
     assert "80" in insight.helped_sentence and "74" in insight.helped_sentence
     assert "400" in insight.helped_sentence and "360" in insight.helped_sentence
     assert "did not move the same way" not in insight.helped_sentence.lower()
-    assert "80" in insight.heart_sentence
-    assert "74" in insight.heart_sentence
-    assert "-6" in insight.heart_sentence
-    assert "400" in insight.gsr_sentence
-    assert "360" in insight.gsr_sentence
+    assert insight.heart_sentence == "Heart rate went from 80 to 74 bpm, 6 lower."
+    assert insight.gsr_sentence == "Skin response went from 400 to 360, 40 lower."
+    assert "median" not in insight.heart_sentence.lower()
+    assert "adc" not in insight.gsr_sentence.lower()
     assert insight.past == ()
     assert "first logged session" in insight.past_sentence
-    assert any("separate" in line.lower() or "not proof" in line.lower() for line in insight.lines)
+    joined = " ".join(insight.lines).lower()
+    assert "not proof" not in joined
+    assert "two windows" not in joined
+    assert "your answer is what says" not in joined
 
 
 def test_missing_beat_is_stated_instead_of_a_fake_zero():
@@ -79,6 +81,7 @@ def test_a_little_help_is_not_counted_as_a_yes_or_a_no():
     assert "could not be compared" in insight.helped_sentence.lower()
     assert "same" in insight.heart_sentence.lower()
     assert "could not be compared" in insight.gsr_sentence.lower()
+    assert "skin response" in insight.gsr_sentence.lower()
 
 
 class _DatabaseRow:
@@ -114,7 +117,7 @@ def test_past_help_reads_database_rows():
     )
     assert insight.past[0].activity_name == "Slow paced breathing"
     assert insight.past[0].helped_count == 2
-    assert "2 of 2" in insight.past_sentence
+    assert "Slow paced breathing helped 2 of 2 times." in insight.past_sentence
     assert "first logged session" not in insight.past_sentence.lower()
 
 
@@ -144,8 +147,8 @@ def test_past_help_counts_only_sessions_marked_helped():
     assert insight.past[0].helped_count == 1
     assert insight.past[0].tried_count == 3
     assert insight.past[1].activity_name == "Neck stretch"
-    assert "Box breathing" in insight.past_sentence
-    assert "1 of 3" in insight.past_sentence
+    assert "Box breathing helped 1 of 3 times." in insight.past_sentence
+    assert "Neck stretch helped 1 of 1 times." in insight.past_sentence
     assert any("helped before" in line.lower() for line in insight.lines)
 
 
@@ -164,9 +167,7 @@ def test_steps_are_shown_with_the_other_changes():
         steps_before=2,
         steps_after=11,
     )
-    assert "2" in insight.steps_sentence
-    assert "11" in insight.steps_sentence
-    assert "+9" in insight.steps_sentence
+    assert insight.steps_sentence == "Steps went from 2 to 11, 9 more."
 
 
 def test_earlier_sessions_that_did_not_help_are_not_called_the_first():
@@ -204,9 +205,14 @@ def test_a_higher_heart_rate_is_named_when_you_said_it_helped():
     text = insight.helped_sentence.lower()
     assert "you said this helped" in text
     assert "higher" in text
-    assert "did not move the same way" in text
+    assert "did not move the same way" not in text
     assert "70" in insight.helped_sentence and "82" in insight.helped_sentence
     assert "300" in insight.helped_sentence and "340" in insight.helped_sentence
+    joined = " ".join(insight.lines).lower()
+    assert "you said box breathing helped" in joined
+    assert "higher" in joined
+    assert "not proof" not in joined
+    assert "did not move the same way" not in joined
 
 
 def test_a_lower_heart_rate_does_not_override_a_no():
@@ -225,8 +231,12 @@ def test_a_lower_heart_rate_does_not_override_a_no():
     text = insight.helped_sentence.lower()
     assert "did not help" in text
     assert "lower" in text
-    assert "did not move the same way" in text
+    assert "did not move the same way" not in text
     assert "this helped." not in text
+    joined = " ".join(insight.lines).lower()
+    assert "did not help" in joined
+    assert "lower" in joined
+    assert "not proof" not in joined
 
 
 def test_live_trace_change_ignores_a_missing_beat_and_counts_steps():
@@ -306,3 +316,56 @@ def test_live_trace_uses_pulse_timing_when_firmware_bpm_jumps():
     levels = trace_levels(samples)
     assert levels.heart == 75.0 or abs(levels.heart - 75.0) <= 4.0
     assert levels.heart != 128.0
+
+
+def test_insight_after_a_stretch_is_plain_and_uses_earlier_help():
+    insight = build_session_insight(
+        activity_name="Seated stretch",
+        activity_id="seated_stretch",
+        helped=True,
+        heart_before=73.2,
+        heart_after=88.2,
+        gsr_before=1327,
+        gsr_after=1229,
+        comparison_steady=True,
+        history=[
+            {"activity_id": "slow_breathing", "subjective_helped": 1},
+            {"activity_id": "slow_breathing", "subjective_helped": 1},
+            {"activity_id": "slow_breathing", "subjective_helped": 0},
+            {"activity_id": "slow_breathing", "subjective_helped": 0},
+            {"activity_id": "slow_breathing", "subjective_helped": 0},
+            {"activity_id": "slow_breathing", "subjective_helped": 0},
+            {"activity_id": "slow_breathing", "subjective_helped": 0},
+            {"activity_id": "box_breathing", "subjective_helped": 1},
+            {"activity_id": "box_breathing", "subjective_helped": 1},
+            {"activity_id": "double_inhale", "subjective_helped": 1},
+            {"activity_id": "seated_wakeup", "subjective_helped": 1},
+        ],
+        activity_names={
+            "slow_breathing": "Slow paced breathing",
+            "box_breathing": "Box breathing",
+            "double_inhale": "Double inhale, long exhale",
+            "seated_wakeup": "Seated wake-up",
+            "seated_stretch": "Seated stretch",
+        },
+        steps_before=13,
+        steps_after=12,
+    )
+    assert insight.heart_sentence == "Heart rate went from 73.2 to 88.2 bpm, 15 higher."
+    assert insight.gsr_sentence == "Skin response went from 1327 to 1229, 98 lower."
+    assert insight.steps_sentence == "Steps went from 13 to 12, 1 fewer."
+    assert "Slow paced breathing helped 2 of 7 times." in insight.past_sentence
+    assert "Box breathing helped 2 of 2 times." in insight.past_sentence
+    assert "Double inhale, long exhale helped 1 of 1 times." in insight.past_sentence
+    assert "Seated wake-up helped 1 of 1 times." in insight.past_sentence
+    assert "(" not in insight.past_sentence
+    joined = " ".join(insight.lines)
+    lower = joined.lower()
+    assert "you said seated stretch helped" in lower
+    assert "higher" in lower
+    assert "box breathing" in lower
+    assert "not proof" not in lower
+    assert "two windows" not in lower
+    assert "your answer is what says whether it helped" not in lower
+    assert "did not move the same way" not in lower
+    assert "most often said helped" not in lower
