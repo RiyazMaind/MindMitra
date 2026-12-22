@@ -16,6 +16,7 @@ import pytest
 from app.dashboard.readouts import (
     TenSecondTrends,
     clicked_window_average,
+    gsr_band,
     heart_rate_band,
     heart_rate_readout,
     heart_rate_suggestion,
@@ -543,6 +544,53 @@ def test_measuring_heart_card_has_no_band_or_suggestion_yet():
     assert "Measuring" in heart
     assert "mm-band" not in heart
     assert "mm-suggest" not in heart
+
+
+def test_gsr_band_labels_normal_and_high_but_never_low():
+    assert gsr_band(None) is None
+    assert gsr_band(450.0) == "normal"
+    assert gsr_band(999.0) == "normal"
+    assert gsr_band(1000.0) == "high"
+    assert gsr_band(2400.0) == "high"
+
+
+def test_finished_skin_reading_shows_adc_unit_and_normal_band():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=None, gsr=558.0, steps=None, points=()),
+        heart_ready=False,
+        skin_ready=True,
+    )
+    skin = _card(html, "Skin response")
+    assert ">558<" in skin
+    assert ">ADC<" in skin
+    assert "Normal" in skin
+    assert "mm-band-normal" in skin
+
+
+def test_high_skin_reading_shows_high_band_without_an_activity_suggestion():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=None, gsr=1800.0, steps=None, points=()),
+        heart_ready=False,
+        skin_ready=True,
+    )
+    skin = _card(html, "Skin response")
+    assert ">1800<" in skin
+    assert "High" in skin
+    assert "mm-band-high" in skin
+    assert "mm-suggest" not in skin
+
+
+def test_measuring_skin_card_has_no_band_yet():
+    html = render_trend_graphs(
+        None,
+        heart_waiting=None,
+        skin_waiting=8.0,
+        heart_ready=False,
+        skin_ready=False,
+    )
+    skin = _card(html, "Skin response")
+    assert "Measuring" in skin
+    assert "mm-band" not in skin
 
 
 def test_live_rolling_average_uses_the_latest_ten_seconds():

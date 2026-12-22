@@ -600,6 +600,25 @@ def _minutes(seconds: float) -> str:
     return format_duration(total)
 
 
+# Skin-response band for the label on the card. The wearable reports
+# uncalibrated 12-bit ADC counts (0-4095, docs/FEATURES.md), not
+# microsiemens, so this line is a provisional display guide rather than
+# a clinical threshold. Resting readings sit near 400-900 counts, and a
+# pad at either rail is already left blank as "no contact".
+_GSR_HIGH_MIN = 1000.0
+
+
+def gsr_band(gsr: Optional[float]) -> Optional[str]:
+    """Plain-language band for a finished skin response: normal or high.
+
+    A missing reading stays None. Low counts mean the pad is off skin
+    and are already blank, so only a high level needs a label.
+    """
+    if gsr is None:
+        return None
+    return "high" if float(gsr) >= _GSR_HIGH_MIN else "normal"
+
+
 def render_trend_graphs(
     trends: Optional[TenSecondTrends],
     *,
@@ -667,6 +686,18 @@ def render_trend_graphs(
             )
         )
     )
+    skin_shown = (
+        skin_count is None
+        and skin_contact is not False
+        and skin_ready
+        and skin_value is not None
+    )
+    skin_band = gsr_band(skin_value) if skin_shown else None
+    skin_unit = (
+        "s"
+        if skin_count is not None
+        else ("" if skin_contact is False else "ADC")
+    )
     skin_detail = (
         "Finger pads are not reading."
         if skin_contact is False and skin_count is None
@@ -701,9 +732,14 @@ def render_trend_graphs(
             "Skin response",
             "mm-gsr",
             skin_display,
-            "s" if skin_count is not None else "",
+            skin_unit,
             skin_detail,
-            "Sensor level from the last usable reading.",
+            "Uncalibrated ADC count from the last usable reading.",
+            badge=(
+                None
+                if skin_band is None
+                else (_BAND_LABEL[skin_band], _BAND_CSS[skin_band])
+            ),
         )
         + _steps_count_card(steps, sitting_seconds)
         + _CARD_STYLE
