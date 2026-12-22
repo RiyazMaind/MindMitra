@@ -47,11 +47,19 @@ def test_jump_to_activity_leaves_a_running_session_first():
     assert st.session_state["guide_completed"] is True
 
 
-def test_jump_to_activity_falls_back_when_the_activity_does_not_suit():
-    # eye_rest suits focus and tiredness, not the default feeling's need.
-    jump_to_activity("eye_rest", minutes=20)
+def test_jump_to_activity_falls_back_when_the_activity_is_unknown():
+    jump_to_activity("not_an_activity", minutes=20)
+    assert st.session_state["guide_feeling"] == "stressed"
     assert st.session_state["guide_activity_pick"] == "auto"
     assert st.session_state["guide_minutes"] == 15
+
+
+def test_jump_to_activity_picks_a_feeling_that_shows_the_activity():
+    # The low-heart-rate suggestion sits under tiredness, not the
+    # default feeling's relaxation need, so the feeling has to move.
+    jump_to_activity("seated_energizer")
+    assert st.session_state["guide_feeling"] == "tired"
+    assert st.session_state["guide_activity_pick"] == "seated_energizer"
 
 
 def test_jump_to_activity_clamps_time_to_the_slider_range():

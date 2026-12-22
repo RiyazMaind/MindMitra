@@ -551,6 +551,8 @@ _ACTIVITY_BY_ID = {item["id"]: item for item in ACTIVITIES}
 
 _BAND_LABEL = {"low": "Low", "normal": "Normal", "high": "High"}
 _BAND_CSS = {"low": "mm-band-low", "normal": "mm-band-normal", "high": "mm-band-high"}
+_HR_ACTIVITY = {"high": "slow_breathing", "low": "seated_energizer"}
+_BAND_CSS = {"low": "mm-band-low", "normal": "mm-band-normal", "high": "mm-band-high"}
 
 
 def heart_rate_band(bpm: Optional[float]) -> Optional[str]:
@@ -569,26 +571,38 @@ def heart_rate_band(bpm: Optional[float]) -> Optional[str]:
     return "normal"
 
 
+def heart_rate_suggested_activity(bpm: Optional[float]) -> Optional[str]:
+    """Catalogue id of the activity for a high or low reading, else None.
+
+    A normal or missing reading suggests nothing; the id is what the
+    dashboard's button hands to the session picker.
+    """
+    band = heart_rate_band(bpm)
+    if band is None:
+        return None
+    return _HR_ACTIVITY.get(band)
+
+
 def heart_rate_suggestion(bpm: Optional[float]) -> Optional[str]:
-    """Activity to try for a high or low reading. None when normal.
+    """Sentence naming the activity for a high or low reading, else None.
 
     A normal reading gets no suggestion; a high reading gets a calming
     breathing activity and a low reading gets a gentle seated lift.
     """
     band = heart_rate_band(bpm)
+    activity_id = None if band is None else _HR_ACTIVITY.get(band)
+    if activity_id is None:
+        return None
+    item = _ACTIVITY_BY_ID[activity_id]
     if band == "high":
-        item = _ACTIVITY_BY_ID["slow_breathing"]
         return (
             f"Your heart rate is high. Try {item['name']} for "
             f"{_minutes(item['default_duration_seconds'])}."
         )
-    if band == "low":
-        item = _ACTIVITY_BY_ID["seated_energizer"]
-        return (
-            f"Your heart rate is low. Try {item['name']} to "
-            "gently get moving."
-        )
-    return None
+    return (
+        f"Your heart rate is low. Try {item['name']} to "
+        "gently get moving."
+    )
 
 
 def _minutes(seconds: float) -> str:

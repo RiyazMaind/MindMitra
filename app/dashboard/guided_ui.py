@@ -171,18 +171,42 @@ def _reset() -> None:
         st.session_state[key] = value
 
 
+def _feeling_for(activity_id: str) -> str:
+    """A feeling whose need keeps the activity on the picker's list.
+
+    The picker only offers activities for the selected feeling's need,
+    so the jump has to pick a feeling that shows the suggested one. The
+    default feeling wins whenever it already fits; otherwise the
+    activity's own ``best_for`` need is preferred, then any need it
+    suits.
+    """
+    item = next((a for a in ACTIVITIES if a["id"] == activity_id), None)
+    if item is None:
+        return DEFAULT_FEELING
+    needs = set(item["needs"])
+    if FEELINGS[DEFAULT_FEELING]["need"] in needs:
+        return DEFAULT_FEELING
+    for feeling, spec in FEELINGS.items():
+        if spec["need"] in set(item.get("best_for") or ()):
+            return feeling
+    for feeling, spec in FEELINGS.items():
+        if spec["need"] in needs:
+            return feeling
+    return DEFAULT_FEELING
+
+
 def jump_to_activity(activity_id: str, *, minutes: int = 3) -> None:
     """Land on the session picker with an activity already chosen.
 
     The dashboard's high-reading suggestions call this so the student
     arrives at the picker with the feeling, the time and the suggested
     activity preselected; one click on Start session begins it. Any
-    session already in progress is left first. The activity must suit
-    the feeling's need or the picker falls back to letting MindMitra
-    choose, since a choice outside the list cannot be shown.
+    session already in progress is left first. An activity the picker
+    cannot show (unknown id, or no fitting need) falls back to letting
+    MindMitra choose.
     """
     _reset()
-    feeling = DEFAULT_FEELING
+    feeling = _feeling_for(activity_id)
     need = FEELINGS[feeling]["need"]
     suitable = {item["id"] for item in ACTIVITIES if need in item["needs"]}
     st.session_state["guide_stage"] = "select"

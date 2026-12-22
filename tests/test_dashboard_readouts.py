@@ -21,6 +21,7 @@ from app.dashboard.readouts import (
     gsr_suggestion,
     heart_rate_band,
     heart_rate_readout,
+    heart_rate_suggested_activity,
     heart_rate_suggestion,
     held_display_bpm,
     live_rolling_average,
@@ -495,6 +496,13 @@ def test_heart_rate_suggestion_only_for_high_and_low():
     low = heart_rate_suggestion(52.0)
     assert high is not None and "Slow paced breathing for 2 minutes" in high
     assert low is not None and "Seated wake-up" in low
+
+
+def test_heart_rate_suggested_activity_ids_for_high_and_low():
+    assert heart_rate_suggested_activity(None) is None
+    assert heart_rate_suggested_activity(72.0) is None
+    assert heart_rate_suggested_activity(115.0) == "slow_breathing"
+    assert heart_rate_suggested_activity(52.0) == "seated_energizer"
 
 
 def test_finished_heart_reading_shows_normal_band_without_a_suggestion():

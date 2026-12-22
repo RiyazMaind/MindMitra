@@ -69,6 +69,7 @@ from app.dashboard.readouts import (
     finish_click_measure,
     gsr_suggested_activity,
     heart_contact_state,
+    heart_rate_suggested_activity,
     held_display_bpm,
     held_heart_measure,
     held_skin_measure,
@@ -557,6 +558,7 @@ def _render_activity_banner() -> None:
     """
     reader = _pool(_PORT, _BAUD).current()
     if reader is None:
+        st.session_state["hr_suggest"] = None
         st.session_state["gsr_suggest"] = None
         return
     warn_seconds = _break_reminder_seconds()
@@ -651,9 +653,14 @@ def _render_activity_banner() -> None:
             heart_contact=heart_contact,
         )
     )
-    # The card can only hold plain text (st.html sanitises scripts and
-    # links away), so the clickable jump lives in a Streamlit button
+    # The cards can only hold plain text (st.html sanitises scripts and
+    # links away), so the clickable jumps live in Streamlit buttons
     # rendered by main() just below these cards.
+    st.session_state["hr_suggest"] = (
+        heart_rate_suggested_activity(trends.bpm)
+        if trends is not None and heart_contact is not False
+        else None
+    )
     st.session_state["gsr_suggest"] = (
         gsr_suggested_activity(trends.gsr)
         if trends is not None and skin_contact is not False
@@ -736,14 +743,25 @@ def main() -> None:
 
     _render_activity_banner()
 
-    suggested = st.session_state.get("gsr_suggest")
-    if suggested and st.session_state.get("guide_stage") != "active":
-        st.button(
-            f"Start a {_ACTIVITY_NAMES.get(suggested, suggested)} session",
-            key="gsr_suggest_start",
-            on_click=jump_to_activity,
-            args=(suggested,),
+    suggested = list(
+        dict.fromkeys(
+            activity_id
+            for activity_id in (
+                st.session_state.get("hr_suggest"),
+                st.session_state.get("gsr_suggest"),
+            )
+            if activity_id
         )
+    )
+    if suggested and st.session_state.get("guide_stage") != "active":
+        for column, activity_id in zip(st.columns(len(suggested)), suggested):
+            with column:
+                st.button(
+                    f"Start a {_ACTIVITY_NAMES.get(activity_id, activity_id)} session",
+                    key=f"suggest_start_{activity_id}",
+                    on_click=jump_to_activity,
+                    args=(activity_id,),
+                )
 
     def _open_guided_window():
         return guided_device_window(
