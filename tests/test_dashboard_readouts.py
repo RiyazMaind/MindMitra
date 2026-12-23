@@ -494,15 +494,42 @@ def test_heart_rate_suggestion_only_for_high_and_low():
     assert heart_rate_suggestion(72.0) is None
     high = heart_rate_suggestion(115.0)
     low = heart_rate_suggestion(52.0)
-    assert high is not None and "Slow paced breathing for 2 minutes" in high
-    assert low is not None and "Seated wake-up" in low
+    assert high is not None and "Box breathing for 3 minutes" in high
+    assert low is not None and "Neck and shoulder stretch" in low
 
 
 def test_heart_rate_suggested_activity_ids_for_high_and_low():
     assert heart_rate_suggested_activity(None) is None
     assert heart_rate_suggested_activity(72.0) is None
-    assert heart_rate_suggested_activity(115.0) == "slow_breathing"
-    assert heart_rate_suggested_activity(52.0) == "seated_energizer"
+    assert heart_rate_suggested_activity(115.0) == "box_breathing"
+    assert heart_rate_suggested_activity(52.0) == "neck_shoulder_stretch"
+
+
+def test_suggestions_rotate_to_activities_the_student_has_not_tried():
+    # A high reading suits the relaxation need, and the least-used
+    # activity for that need is the suggestion - so a student who has
+    # already done box breathing is offered the next one instead.
+    counts = {"box_breathing": 3}
+    assert heart_rate_suggested_activity(115.0, counts=counts) == "slow_breathing"
+    assert gsr_suggested_activity(1800.0, counts=counts) == "slow_breathing"
+    # The low reading rotates through the tiredness need the same way.
+    low_counts = {"neck_shoulder_stretch": 2}
+    assert heart_rate_suggested_activity(52.0, counts=low_counts) == "seated_energizer"
+
+
+def test_suggestion_sentence_names_the_rotated_activity():
+    counts = {"box_breathing": 1}
+    high = heart_rate_suggestion(115.0, counts=counts)
+    assert high is not None and "Slow paced breathing for 2 minutes" in high
+    skin = gsr_suggestion(1800.0, counts=counts)
+    assert skin is not None and "Slow paced breathing" in skin
+
+
+def test_normal_reading_suggests_nothing_whatever_the_counts():
+    counts = {"box_breathing": 5, "slow_breathing": 5}
+    assert heart_rate_suggested_activity(72.0, counts=counts) is None
+    assert heart_rate_suggestion(72.0, counts=counts) is None
+    assert gsr_suggested_activity(500.0, counts=counts) is None
 
 
 def test_finished_heart_reading_shows_normal_band_without_a_suggestion():
@@ -527,7 +554,7 @@ def test_high_heart_reading_shows_high_band_and_a_suggestion():
     heart = _card(html, "Heart rate")
     assert "High" in heart
     assert "mm-band-high" in heart
-    assert "Slow paced breathing" in heart
+    assert "Box breathing" in heart
 
 
 def test_low_heart_reading_shows_low_band_and_a_suggestion():
@@ -539,7 +566,7 @@ def test_low_heart_reading_shows_low_band_and_a_suggestion():
     heart = _card(html, "Heart rate")
     assert "Low" in heart
     assert "mm-band-low" in heart
-    assert "Seated wake-up" in heart
+    assert "Neck and shoulder stretch" in heart
 
 
 def test_measuring_heart_card_has_no_band_or_suggestion_yet():
@@ -600,6 +627,17 @@ def test_high_skin_reading_shows_high_band_and_suggests_an_activity():
     assert "mm-band-high" in skin
     assert "mm-suggest" in skin
     assert "Box breathing" in skin
+
+
+def test_cards_follow_the_activity_counts_rotation():
+    html = render_trend_graphs(
+        TenSecondTrends(bpm=118.0, gsr=1800.0, steps=None, points=()),
+        heart_ready=True,
+        skin_ready=True,
+        counts={"box_breathing": 1},
+    )
+    assert "Slow paced breathing" in _card(html, "Heart rate")
+    assert "Slow paced breathing" in _card(html, "Skin response")
 
 
 def test_measuring_skin_card_has_no_band_yet():

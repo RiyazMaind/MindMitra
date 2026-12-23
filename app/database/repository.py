@@ -689,6 +689,27 @@ class Database:
             (student_id, limit),
         ).fetchall()
 
+    def activity_use_counts(self, student_id: str) -> Dict[str, int]:
+        """How often each activity has been recorded for one student.
+
+        Feeds the dashboard's "try every activity once" rotation: the
+        least-used activity for a reading's need becomes the suggestion.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT activity_id, COUNT(*) AS times
+            FROM activity_responses
+            WHERE student_id = ?
+            GROUP BY activity_id
+            """,
+            (student_id,),
+        ).fetchall()
+        return {
+            row["activity_id"]: int(row["times"])
+            for row in rows
+            if row["activity_id"]
+        }
+
     def get_session(self, session_id: str) -> Optional[sqlite3.Row]:
         return self.conn.execute(
             "SELECT * FROM sessions WHERE session_id = ?", (session_id,)

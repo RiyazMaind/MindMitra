@@ -229,3 +229,17 @@ def test_recent_responses_returns_latest_first(tmp_path):
     rows = db.recent_responses("s-1")
     assert rows[0]["activity_id"] == "a2"
     db.close()
+
+
+def test_activity_use_counts_groups_by_activity_for_one_student(tmp_path):
+    db = Database(str(tmp_path / "mm.db"))
+    db.create_session("sess-1", student_id="s-1", need="relaxation")
+    db.log_response(make_analysis(activity_id="box_breathing"), session_id="sess-1", student_id="s-1")
+    db.log_response(make_analysis(activity_id="box_breathing"), session_id="sess-1", student_id="s-1")
+    db.log_response(make_analysis(activity_id="eye_rest"), session_id="sess-1", student_id="s-1")
+    db.log_response(make_analysis(activity_id="box_breathing"), session_id="sess-1", student_id="s-2")
+
+    assert db.activity_use_counts("s-1") == {"box_breathing": 2, "eye_rest": 1}
+    assert db.activity_use_counts("s-2") == {"box_breathing": 1}
+    assert db.activity_use_counts("nobody") == {}
+    db.close()

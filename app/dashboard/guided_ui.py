@@ -62,6 +62,11 @@ from app.dashboard.session_trace import (
     session_trace_points,
 )
 from app.dashboard.service import DashboardService, StartedSession
+from app.dashboard.suggestions import (
+    activity_option_label,
+    coverage,
+    merge_counts,
+)
 from app.database import Database
 from app.database.schema import migrate
 from app.response import SubjectiveFeedback
@@ -217,6 +222,40 @@ def jump_to_activity(activity_id: str, *, minutes: int = 3) -> None:
     )
 
 
+def activity_counts(student_id: str = "") -> dict:
+    """Activity starts for one student, saved responses plus this run.
+
+    Recorded responses only exist for saved sessions, so a demo run is
+    counted from this browser session too - otherwise the picker and the
+    reading suggestions would keep offering the same first activity. A
+    database that cannot be read leaves the tally empty rather than
+    blocking the picker.
+    """
+    who = str(student_id or "").strip() or st.session_state.get(
+        "guide_student", "student"
+    )
+    saved: dict = {}
+    try:
+        saved = _service().db.activity_use_counts(who)
+    except Exception:
+        saved = {}
+    return merge_counts(saved, st.session_state.get("activity_counts"))
+
+
+def _note_activity_started(activity_id: str) -> None:
+    """Count one started activity for this browser session.
+
+    Called when a session begins so the next suggestion rotates to an
+    activity the student has not tried yet, including on the simulator
+    where nothing is written to the database.
+    """
+    if not activity_id:
+        return
+    counts = merge_counts(st.session_state.get("activity_counts"))
+    counts[str(activity_id)] = counts.get(str(activity_id), 0) + 1
+    st.session_state["activity_counts"] = counts
+
+
 # ── public entry point ───────────────────────────────────────────────
 
 def render_guided_session(
@@ -317,6 +356,7 @@ def _render_select(
     service: DashboardService, open_window, *, uses_device: bool, live_snapshot=None
 ) -> None:
     ss = st.session_state
+    counts = activity_counts()
 
     st.markdown("### How are you feeling right now?")
     st.caption(
@@ -337,8 +377,18 @@ def _render_select(
 
     minutes = st.slider("Time available (minutes)", 1, 15, 3, key="guide_minutes")
 
+    tried, total = coverage(counts)
+    if tried >= total:
+        st.caption("You have tried every activity at least once.")
+    else:
+        st.caption(
+            f"You have tried {tried} of {total} activities. "
+            "Try each one at least once."
+        )
+
     with st.expander("Session details"):
         student = _pick_student(service)
+        counts = activity_counts(student)
         agreed = st.checkbox(
             "I agree to take part in the consented pilot",
             help=(
@@ -360,13 +410,19 @@ def _render_select(
                 "separate from the sensor window."
             )
         candidates = service.activities_for(need, available_time_seconds=minutes * 60)
+        options = ["auto", *[a.activity_id for a in candidates]]
+        if ss.get("guide_activity_pick") not in options:
+            ss["guide_activity_pick"] = "auto"
         choice_labels = {"auto": "Let MindMitra choose for me"}
         for activity in candidates:
-            choice_labels[activity.activity_id] = activity.name
+            choice_labels[activity.activity_id] = activity_option_label(
+                activity.name, counts, activity.activity_id
+            )
         pick = st.selectbox(
             "Preferred activity (optional)",
-            options=["auto", *[a.activity_id for a in candidates]],
+            options=options,
             format_func=lambda key: choice_labels[key],
+            key="guide_activity_pick",
         )
         if student.strip() and st.button("Past sessions", key="open_history_select"):
             st.session_state["guide_report_student"] = student.strip()
@@ -456,6 +512,8 @@ def _render_select(
         if started.activity is None:
             st.warning("No activity matched that time. Try allowing a little longer.")
             return
+
+        _note_activity_started(started.activity_id)
 
         ss["guide_student"] = student.strip() or "student"
         ss["guide_before_samples"] = before_samples

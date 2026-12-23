@@ -63,12 +63,18 @@ import streamlit as st
 from app.config import ACTIVITIES, ESP32, MOVEMENT, PROJECT_NAME, SENSOR_SOURCE
 from app.dashboard.activity_tracker import ActivityTracker
 from app.dashboard.guided_capture import guided_device_window
-from app.dashboard.guided_ui import jump_to_activity, render_guided_session
+from app.dashboard.guided_ui import (
+    activity_counts,
+    jump_to_activity,
+    render_guided_session,
+)
 from app.dashboard.readouts import (
     TenSecondTrends,
     finish_click_measure,
+    gsr_band,
     gsr_suggested_activity,
     heart_contact_state,
+    heart_rate_band,
     heart_rate_suggested_activity,
     held_display_bpm,
     held_heart_measure,
@@ -545,6 +551,25 @@ def _show_html(html: str) -> None:
     st.components.v1.html(html, height=460, scrolling=False)
 
 
+def _reading_counts(trends, heart_contact, skin_contact):
+    """Activity tally behind the cards' suggestions, or None.
+
+    Only a reading that needs a suggestion pays for the lookup, so a
+    normal heart rate and skin response never touch the database on the
+    half-second refresh.
+    """
+    if trends is None:
+        return None
+    bands = []
+    if heart_contact is not False:
+        bands.append(heart_rate_band(trends.bpm))
+    if skin_contact is not False:
+        bands.append(gsr_band(trends.gsr))
+    if any(band not in (None, "normal") for band in bands):
+        return activity_counts()
+    return None
+
+
 @st.fragment(run_every=_REFRESH_SECONDS)
 def _render_activity_banner() -> None:
     """Button-started heart rate and GSR, live steps and sitting time.
@@ -639,6 +664,7 @@ def _render_activity_banner() -> None:
             )
         heart_ready = bool(st.session_state.get("hr_ready"))
         skin_ready = bool(st.session_state.get("skin_ready"))
+    counts = _reading_counts(trends, heart_contact, skin_contact)
     _show_html(
         render_trend_graphs(
             trends,
@@ -651,18 +677,19 @@ def _render_activity_banner() -> None:
             monitoring=monitoring,
             skin_contact=skin_contact,
             heart_contact=heart_contact,
+            counts=counts,
         )
     )
     # The cards can only hold plain text (st.html sanitises scripts and
     # links away), so the clickable jumps live in Streamlit buttons
     # rendered by main() just below these cards.
     st.session_state["hr_suggest"] = (
-        heart_rate_suggested_activity(trends.bpm)
+        heart_rate_suggested_activity(trends.bpm, counts=counts)
         if trends is not None and heart_contact is not False
         else None
     )
     st.session_state["gsr_suggest"] = (
-        gsr_suggested_activity(trends.gsr)
+        gsr_suggested_activity(trends.gsr, counts=counts)
         if trends is not None and skin_contact is not False
         else None
     )

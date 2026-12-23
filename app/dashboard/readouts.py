@@ -35,6 +35,7 @@ from scipy.signal import butter, correlate, filtfilt, find_peaks, welch
 
 from app.config import ACTIVITIES, QUALITY
 from app.dashboard.activity_tracker import format_duration
+from app.dashboard.suggestions import band_need, suggest_activity
 from app.processing.movement import DataStatus, MovementState
 
 # The screen publishes one finished block, then holds it. Samples keep
@@ -551,8 +552,6 @@ _ACTIVITY_BY_ID = {item["id"]: item for item in ACTIVITIES}
 
 _BAND_LABEL = {"low": "Low", "normal": "Normal", "high": "High"}
 _BAND_CSS = {"low": "mm-band-low", "normal": "mm-band-normal", "high": "mm-band-high"}
-_HR_ACTIVITY = {"high": "slow_breathing", "low": "seated_energizer"}
-_BAND_CSS = {"low": "mm-band-low", "normal": "mm-band-normal", "high": "mm-band-high"}
 
 
 def heart_rate_band(bpm: Optional[float]) -> Optional[str]:
@@ -571,26 +570,33 @@ def heart_rate_band(bpm: Optional[float]) -> Optional[str]:
     return "normal"
 
 
-def heart_rate_suggested_activity(bpm: Optional[float]) -> Optional[str]:
+def heart_rate_suggested_activity(
+    bpm: Optional[float], *, counts: Optional[dict] = None
+) -> Optional[str]:
     """Catalogue id of the activity for a high or low reading, else None.
 
     A normal or missing reading suggests nothing; the id is what the
-    dashboard's button hands to the session picker.
+    dashboard's button hands to the session picker. ``counts`` says how
+    often each activity has been started, so a fresh activity is offered
+    before one already tried (see app.dashboard.suggestions).
     """
-    band = heart_rate_band(bpm)
-    if band is None:
+    need = band_need("heart", heart_rate_band(bpm))
+    if need is None:
         return None
-    return _HR_ACTIVITY.get(band)
+    return suggest_activity(need, counts)
 
 
-def heart_rate_suggestion(bpm: Optional[float]) -> Optional[str]:
+def heart_rate_suggestion(
+    bpm: Optional[float], *, counts: Optional[dict] = None
+) -> Optional[str]:
     """Sentence naming the activity for a high or low reading, else None.
 
     A normal reading gets no suggestion; a high reading gets a calming
-    breathing activity and a low reading gets a gentle seated lift.
+    activity and a low reading gets a gentle seated lift. Which activity
+    that is follows the same least-used rotation the id uses.
     """
     band = heart_rate_band(bpm)
-    activity_id = None if band is None else _HR_ACTIVITY.get(band)
+    activity_id = heart_rate_suggested_activity(bpm, counts=counts)
     if activity_id is None:
         return None
     item = _ACTIVITY_BY_ID[activity_id]
@@ -634,25 +640,31 @@ def gsr_band(gsr: Optional[float]) -> Optional[str]:
 
 
 # The pads see more sweat when the body is aroused, so a high reading
-# gets a calming breathing activity. It suits the relaxation need, which
-# is what the session picker shows for the default feeling.
-_GSR_ACTIVITY_ID = "box_breathing"
+# gets a calming activity under the relaxation need. That is the need
+# the session picker shows for the default feeling, and the same
+# least-used rotation the heart card uses picks which activity it is.
 
 
-def gsr_suggested_activity(gsr: Optional[float]) -> Optional[str]:
+def gsr_suggested_activity(
+    gsr: Optional[float], *, counts: Optional[dict] = None
+) -> Optional[str]:
     """Catalogue id of the activity for a high skin response, else None.
 
     A normal reading suggests nothing; the id is what the dashboard's
-    button hands to the session picker.
+    button hands to the session picker. ``counts`` rotates the choice to
+    an activity the student has not started yet.
     """
-    if gsr_band(gsr) != "high":
+    need = band_need("gsr", gsr_band(gsr))
+    if need is None:
         return None
-    return _GSR_ACTIVITY_ID
+    return suggest_activity(need, counts)
 
 
-def gsr_suggestion(gsr: Optional[float]) -> Optional[str]:
+def gsr_suggestion(
+    gsr: Optional[float], *, counts: Optional[dict] = None
+) -> Optional[str]:
     """Sentence naming the activity for a high skin response, else None."""
-    activity_id = gsr_suggested_activity(gsr)
+    activity_id = gsr_suggested_activity(gsr, counts=counts)
     if activity_id is None:
         return None
     item = _ACTIVITY_BY_ID[activity_id]
@@ -674,6 +686,7 @@ def render_trend_graphs(
     monitoring: bool = False,
     skin_contact: Optional[bool] = None,
     heart_contact: Optional[bool] = None,
+    counts: Optional[dict] = None,
 ) -> str:
     """Heart rate and skin response after a click, plus walked steps and sitting time."""
     if heart_ready is None:
@@ -704,7 +717,9 @@ def render_trend_graphs(
         and heart_value is not None
     )
     heart_band = heart_rate_band(heart_value) if heart_shown else None
-    heart_suggestion = heart_rate_suggestion(heart_value) if heart_shown else None
+    heart_suggestion = (
+        heart_rate_suggestion(heart_value, counts=counts) if heart_shown else None
+    )
     heart_display = (
         heart_count if heart_count is not None else (
             "No contact" if heart_contact is False else (
@@ -736,7 +751,9 @@ def render_trend_graphs(
         and skin_value is not None
     )
     skin_band = gsr_band(skin_value) if skin_shown else None
-    skin_suggestion = gsr_suggestion(skin_value) if skin_shown else None
+    skin_suggestion = (
+        gsr_suggestion(skin_value, counts=counts) if skin_shown else None
+    )
     skin_unit = (
         "s"
         if skin_count is not None
