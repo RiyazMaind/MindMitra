@@ -51,7 +51,7 @@ from app.config import (
     GUIDED,
     RAW_DATA_DIR,
 )
-from app.pilot.consent import ConsentRequired, PilotSourceError
+from app.pilot.consent import ConsentRequired, PilotSourceError, SHARED_STUDENT_ID
 from app.dashboard.guided_capture import WindowSourceChanged, require_same_source
 from app.dashboard.status import friendly_link_error
 from app.dashboard.activity_tracker import format_duration
@@ -66,9 +66,8 @@ from app.dashboard.suggestions import (
     activity_option_label,
     coverage,
     merge_counts,
+    untried_exclusions,
 )
-from app.database import Database
-from app.database.schema import migrate
 from app.response import SubjectiveFeedback
 from app.sensors.capture import CaptureError
 
@@ -105,27 +104,62 @@ def guided_start_mode(*, uses_device: bool, agreed: bool) -> str:
 
 # ── service / database (shared for the life of the server process) ───
 
-def _dashboard_service_class():
-    """The DashboardService defined in the current ``service.py``.
 
-    Streamlit keeps the first import of that module for the life of the
-    process. Reloading it here is what lets a demo start pass ``record``
-    after the file has changed.
+def _dashboard_classes():
+    """The ``Database``, ``DashboardService`` and ``migrate`` in the files now.
+
+    Streamlit keeps the first import of a module for the life of the
+    process, and ``app.database`` binds ``Database`` once at import. A
+    repository.py edited while the server runs would therefore hand
+    ``_build_service`` the previous class - one without the newer
+    methods, which is how the cancel path reached a ``Database`` with no
+    ``discard_session``. Reloading the modules that define these classes
+    is what makes a rebuilt service current; it also lets a demo start
+    pass ``record`` after ``service.py`` has changed.
     """
     import importlib
 
+    from app.database import repository as repository_module
+    from app.database import schema as schema_module
     from app.dashboard import service as service_module
 
+    importlib.reload(schema_module)
+    importlib.reload(repository_module)
     importlib.reload(service_module)
-    return service_module.DashboardService
+    return (
+        repository_module.Database,
+        service_module.DashboardService,
+        schema_module.migrate,
+    )
+
+
+def _service_cache_key() -> str:
+    """What the shared service is built from: its database and its code.
+
+    A cached service keeps the class it was constructed from, so any
+    source under ``app/`` that changes while the server runs has to
+    rebuild it - otherwise the picker keeps calling the methods the
+    previous version had. The database path is part of the key for the
+    same reason.
+    """
+    configured = os.environ.get("MINDMITRA_DB", DATABASE_PATH)
+    root = Path(_ROOT) / "app"
+    stamps = []
+    for path in sorted(root.rglob("*.py")):
+        try:
+            stamps.append(f"{path.relative_to(root)}={path.stat().st_mtime_ns}")
+        except OSError:
+            continue
+    return f"{configured}:" + ":".join(stamps)
 
 
 @st.cache_resource(show_spinner=False)
-def _service() -> DashboardService:
-    """One ``DashboardService`` (and SQLite connection) per server process.
+def _build_service(source_key: str) -> DashboardService:
+    """One ``DashboardService`` (and SQLite connection) per source.
 
     The database path defaults to ``app.config.DATABASE_PATH`` and can be
-    overridden with the ``MINDMITRA_DB`` environment variable.
+    overridden with the ``MINDMITRA_DB`` environment variable. ``source_key``
+    is only a cache key; see ``_service_cache_key``.
     """
     configured = os.environ.get("MINDMITRA_DB", DATABASE_PATH)
     db_path = Path(configured)
@@ -135,17 +169,24 @@ def _service() -> DashboardService:
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    migrate(conn)
-    db = Database(str(db_path), conn=conn)
-    service_cls = _dashboard_service_class()
+    database_cls, service_cls, migrate_schema = _dashboard_classes()
+    migrate_schema(conn)
+    db = database_cls(str(db_path), conn=conn)
     try:
         return service_cls.with_advisor(db)
     except Exception:
         return service_cls(db)
 
 
+def _service() -> DashboardService:
+    """The shared service, rebuilt when its source or the DB changes."""
+    return _build_service(_service_cache_key())
+
+
 # ── session-state helpers ────────────────────────────────────────────
 
+# One guided session's state. _reset() clears this when a new session
+# starts, so nothing here may identify the student.
 _DEFAULTS = {
     "guide_stage": "select",
     "guide_started": None,
@@ -154,7 +195,6 @@ _DEFAULTS = {
     "guide_started_at": None,
     "guide_completed": True,
     "guide_result": None,
-    "guide_student": "student",
     "guide_device": False,
     "guide_demo": False,
     "guide_before_samples": None,
@@ -163,11 +203,16 @@ _DEFAULTS = {
     "guide_finished_at": None,
 }
 
+# Who is using MindMitra. Seeded once and then only changed by the
+# student picking a different id - _reset() starts a new session, it
+# does not change the user.
+_IDENTITY_DEFAULTS = {"guide_student": "student"}
+
 _LIVE_WINDOW_SECONDS = 30.0
 
 
 def _init_state() -> None:
-    for key, value in _DEFAULTS.items():
+    for key, value in {**_DEFAULTS, **_IDENTITY_DEFAULTS}.items():
         st.session_state.setdefault(key, value)
 
 
@@ -256,6 +301,44 @@ def _note_activity_started(activity_id: str) -> None:
     st.session_state["activity_counts"] = counts
 
 
+def _note_activity_cancelled(activity_id: str) -> None:
+    """Give back the count a cancelled session took when it started.
+
+    ``_note_activity_started`` tallies at start so the next suggestion
+    rotates; a session that is cancelled never happened, so its tally
+    goes back. Only this session's own tally is undone - a count that
+    came from the database, or from an earlier session, is left alone.
+    """
+    if not activity_id:
+        return
+    counts = merge_counts(st.session_state.get("activity_counts"))
+    key = str(activity_id)
+    remaining = counts.get(key, 0) - 1
+    if remaining > 0:
+        counts[key] = remaining
+    else:
+        counts.pop(key, None)
+    st.session_state["activity_counts"] = counts
+
+
+def current_user() -> str:
+    """Anonymous id this browser session is working as.
+
+    Read from the picker's own controls when they are mounted, because
+    they hold the id the student is typing or has chosen right now;
+    ``guide_student`` is what the last session was actually logged
+    under. The shared placeholder is what an untouched session falls
+    back to. The controls are only ever read here, never written, so
+    this cannot change what the picker shows.
+    """
+    ss = st.session_state
+    if ss.get("guide_id_choice") == "new":
+        draft = str(ss.get("guide_new_id") or "").strip()
+    else:
+        draft = str(ss.get("guide_saved_id") or "").strip()
+    return draft or str(ss.get("guide_student") or SHARED_STUDENT_ID)
+
+
 # ── public entry point ───────────────────────────────────────────────
 
 def render_guided_session(
@@ -277,7 +360,7 @@ def render_guided_session(
             service, open_window, uses_device=uses_device, live_snapshot=live_snapshot
         )
     elif stage == "active":
-        _render_active(service, open_window, live_snapshot=live_snapshot)
+        _render_active(service, live_snapshot=live_snapshot)
     elif stage == "feedback":
         _render_feedback(service, open_window)
     elif stage == "history":
@@ -314,10 +397,27 @@ def _forget_id(service: DashboardService, student: str, *, erase: bool) -> None:
 
 
 def _pick_student(service: DashboardService) -> str:
-    """Select a saved anonymous id, or type a new one."""
+    """Select a saved anonymous id, or type a new one.
+
+    Every control keeps its value for the whole session. The picker is
+    unmounted while a session runs, and without that the id would come
+    back blank and the next session would fall back to the placeholder.
+    A control that does come back blank is refilled from the id the last
+    session used, so a lost widget value can never silently reselect the
+    shared placeholder.
+    """
     ss = st.session_state
     known = service.db.list_student_ids()
-    ss.setdefault("guide_id_choice", "existing" if known else "new")
+    current = str(ss.get("guide_student") or "").strip()
+    if current == SHARED_STUDENT_ID:
+        # The shared placeholder is not a chosen id, so it must not steer
+        # the picker towards "Add a new student".
+        current = ""
+    if "guide_id_choice" not in ss:
+        if current and current not in known:
+            ss["guide_id_choice"] = "new"
+        else:
+            ss["guide_id_choice"] = "existing" if known else "new"
     choice = st.radio(
         "Anonymous student id",
         options=["existing", "new"],
@@ -326,11 +426,16 @@ def _pick_student(service: DashboardService) -> str:
         ),
         horizontal=True,
         key="guide_id_choice",
+        persist_state="session",
     )
     if choice == "new":
+        if "guide_new_id" not in ss and current:
+            ss["guide_new_id"] = current
         new_id = st.text_input(
             "New anonymous student id",
             placeholder="A short name only you recognise",
+            key="guide_new_id",
+            persist_state="session",
         )
         return chosen_student_id(choice="new", selected="", new_id=new_id)
     if not known:
@@ -339,9 +444,14 @@ def _pick_student(service: DashboardService) -> str:
     saved = ss.get("guide_saved_id")
     if saved not in known:
         ss.pop("guide_saved_id", None)
-        if ss.get("guide_student") in known:
-            ss["guide_saved_id"] = ss["guide_student"]
-    selected = st.selectbox("Saved anonymous ids", options=known, key="guide_saved_id")
+        if current in known:
+            ss["guide_saved_id"] = current
+    selected = st.selectbox(
+        "Saved anonymous ids",
+        options=known,
+        key="guide_saved_id",
+        persist_state="session",
+    )
     return chosen_student_id(choice="existing", selected=selected, new_id="")
 
 
@@ -356,7 +466,6 @@ def _render_select(
     service: DashboardService, open_window, *, uses_device: bool, live_snapshot=None
 ) -> None:
     ss = st.session_state
-    counts = activity_counts()
 
     st.markdown("### How are you feeling right now?")
     st.caption(
@@ -377,17 +486,14 @@ def _render_select(
 
     minutes = st.slider("Time available (minutes)", 1, 15, 3, key="guide_minutes")
 
-    tried, total = coverage(counts)
-    if tried >= total:
-        st.caption("You have tried every activity at least once.")
-    else:
-        st.caption(
-            f"You have tried {tried} of {total} activities. "
-            "Try each one at least once."
-        )
+    candidates = service.activities_for(need, available_time_seconds=minutes * 60)
 
     with st.expander("Session details"):
         student = _pick_student(service)
+        if student.strip():
+            # Keep the id the page reports, the coverage caption and the
+            # saved counts all pointing at the id the student just chose.
+            ss["guide_student"] = student.strip()
         counts = activity_counts(student)
         agreed = st.checkbox(
             "I agree to take part in the consented pilot",
@@ -409,7 +515,6 @@ def _render_select(
                 "This session is saved under the id above, with your answer kept "
                 "separate from the sensor window."
             )
-        candidates = service.activities_for(need, available_time_seconds=minutes * 60)
         options = ["auto", *[a.activity_id for a in candidates]]
         if ss.get("guide_activity_pick") not in options:
             ss["guide_activity_pick"] = "auto"
@@ -423,6 +528,14 @@ def _render_select(
             options=options,
             format_func=lambda key: choice_labels[key],
             key="guide_activity_pick",
+        )
+        # "Let MindMitra choose" must keep walking through the catalogue,
+        # otherwise a student who repeats the first activity never sees the
+        # coverage count above move.
+        excluded = (
+            untried_exclusions([a.activity_id for a in candidates], counts)
+            if pick == "auto"
+            else ()
         )
         if student.strip() and st.button("Past sessions", key="open_history_select"):
             st.session_state["guide_report_student"] = student.strip()
@@ -438,6 +551,23 @@ def _render_select(
                 _forget_id(service, student, erase=False)
             if erase_col.button("Erase this id"):
                 _forget_id(service, student, erase=True)
+
+    # Rendered from the chosen id's own counts, so the number is the one
+    # the next session will be logged under.
+    tried, total = coverage(counts)
+    if tried >= total:
+        st.caption("You have tried every activity at least once.")
+    else:
+        st.caption(
+            f"You have tried {tried} of {total} activities. "
+            "Try each one at least once."
+        )
+        if candidates and all(counts.get(a.activity_id) for a in candidates):
+            st.caption(
+                "Every activity this feeling offers has been tried, so the "
+                "count will not move here. Pick a different feeling to reach "
+                "the rest."
+            )
 
     if st.button("Start session", type="primary"):
         before_samples = _recent_samples(live_snapshot)
@@ -470,6 +600,7 @@ def _render_select(
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
+                            exclude=excluded,
                             context={"feeling": feeling},
                             pre_scenario="normal",
                             seed=42,
@@ -482,6 +613,7 @@ def _render_select(
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
+                            exclude=excluded,
                             context={"feeling": feeling},
                             pre_scenario="normal",
                             seed=42,
@@ -494,6 +626,7 @@ def _render_select(
                             need=need,
                             available_time_seconds=minutes * 60,
                             preferences=preferences,
+                            exclude=excluded,
                             context={"feeling": feeling},
                             pre_scenario="normal",
                             seed=42,
@@ -537,7 +670,7 @@ def _render_select(
 
 # ── stage: follow the guided activity ────────────────────────────────
 
-def _render_active(service: DashboardService, open_window, live_snapshot=None) -> None:
+def _render_active(service: DashboardService, live_snapshot=None) -> None:
     ss = st.session_state
     started: StartedSession = ss["guide_started"]
     activity = started.activity
@@ -608,13 +741,8 @@ def _render_active(service: DashboardService, open_window, live_snapshot=None) -
         ss["guide_stage"] = "feedback"
         st.rerun()
     if cancel_col.button("Cancel session"):
-        _finish(
-            service,
-            open_window,
-            completed=False,
-            feedback=SubjectiveFeedback(),
-            show=False,
-        )
+        service.discard_session(started)
+        _note_activity_cancelled(started.activity_id)
         _reset()
         st.rerun()
 
@@ -649,7 +777,6 @@ def _render_feedback(service: DashboardService, open_window) -> None:
             open_window,
             completed=ss["guide_completed"],
             feedback=feedback,
-            show=True,
         )
         st.session_state["guide_stage"] = "summary"
         st.rerun()
@@ -939,7 +1066,6 @@ def _finish(
     *,
     completed: bool,
     feedback: SubjectiveFeedback,
-    show: bool,
 ) -> None:
     """Run the post window and log the session; keep the DB consistent."""
     ss = st.session_state
@@ -969,11 +1095,9 @@ def _finish(
         st.warning(str(exc))
         return
     except Exception as exc:  # never crash the UI on a logging problem
-        if show:
-            st.warning(f"Session could not be logged: {type(exc).__name__}: {exc}")
+        st.warning(f"Session could not be logged: {type(exc).__name__}: {exc}")
         return
-    if show:
-        ss["guide_result"] = completed_session
+    ss["guide_result"] = completed_session
 
 
 def _render_player(html: str, *, height: int) -> None:

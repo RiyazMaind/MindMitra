@@ -46,6 +46,15 @@ def test_start_session_recommends_activity_suited_to_need(service):
     assert started.activity.suits_need("focus")
 
 
+def test_start_session_never_recommends_an_excluded_activity(service):
+    first = _start(service)
+    excluded = first.activity.activity_id
+    second = _start(service, exclude=[excluded])
+    assert second.activity is not None
+    assert second.activity.activity_id != excluded
+    assert second.activity.suits_need("relaxation")
+
+
 def test_start_session_logs_alternatives(service, db):
     started = _start(service)
     ranks = [
@@ -62,6 +71,39 @@ def test_start_session_records_pre_window_quality(service):
     started = _start(service, pre_scenario="motion_artifact")
     assert started.quality_status == "poor"
     assert started.quality_status in ("good", "poor")
+
+
+def test_discard_session_leaves_nothing_in_the_database(service, db):
+    started = _start(service)
+    assert db.get_session(started.session_id) is not None
+
+    service.discard_session(started)
+
+    assert db.get_session(started.session_id) is None
+    assert db.session_count() == 0
+    for table in ("recommendations", "feature_windows", "activity_responses"):
+        count = db.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        assert count == 0, table
+    assert db.activity_use_counts("s-1") == {}
+
+
+def test_discard_session_does_not_capture_another_window(service, db, monkeypatch):
+    """Cancelling is not a reading: the wrist is never read again."""
+    started = _start(service)
+
+    def _no_capture(*args, **kwargs):
+        raise AssertionError("a cancelled session must not capture a post window")
+
+    monkeypatch.setattr(service, "_capture", _no_capture)
+    service.discard_session(started)
+    assert db.get_session(started.session_id) is None
+
+
+def test_discard_session_of_a_demo_start_is_a_no_op(service, db):
+    started = _start(service, record=False)
+    service.discard_session(started)
+    assert db.session_count() == 0
+    assert db.conn.execute("SELECT COUNT(*) FROM recommendations").fetchone()[0] == 0
 
 
 def test_finish_session_logs_windows_and_response(service, db):

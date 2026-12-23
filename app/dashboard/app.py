@@ -38,6 +38,7 @@ device (docs/SAFETY_PRIVACY.md).
 
 from __future__ import annotations
 
+import html
 import os
 import sys
 import threading
@@ -65,6 +66,7 @@ from app.dashboard.activity_tracker import ActivityTracker
 from app.dashboard.guided_capture import guided_device_window
 from app.dashboard.guided_ui import (
     activity_counts,
+    current_user,
     jump_to_activity,
     render_guided_session,
 )
@@ -736,6 +738,7 @@ def main() -> None:
         '<div class="mm-top">'
         f'<p class="mm-brand">{PROJECT_NAME}</p>'
         '<p class="mm-lead">Say how you feel, then follow a short guided pause.</p>'
+        f'<p class="mm-user">Working as <b>{html.escape(current_user())}</b></p>'
         "</div>",
         unsafe_allow_html=True,
     )

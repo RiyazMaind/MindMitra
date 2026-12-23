@@ -129,3 +129,126 @@ def test_note_activity_started_ignores_a_missing_activity():
     st.session_state["activity_counts"] = {"eye_rest": 1}
     guided_ui._note_activity_started("")
     assert st.session_state["activity_counts"] == {"eye_rest": 1}
+
+
+def test_note_activity_cancelled_gives_the_tally_back():
+    st.session_state["activity_counts"] = {"box_breathing": 1}
+    guided_ui._note_activity_cancelled("box_breathing")
+    assert st.session_state["activity_counts"] == {}
+
+
+def test_note_activity_cancelled_only_undoes_one_start():
+    st.session_state["activity_counts"] = {"box_breathing": 2, "eye_rest": 1}
+    guided_ui._note_activity_cancelled("box_breathing")
+    assert st.session_state["activity_counts"] == {"box_breathing": 1, "eye_rest": 1}
+
+
+def test_note_activity_cancelled_leaves_a_count_it_did_not_add():
+    st.session_state["activity_counts"] = {"eye_rest": 1}
+    guided_ui._note_activity_cancelled("box_breathing")
+    assert st.session_state["activity_counts"] == {"eye_rest": 1}
+
+
+def test_note_activity_cancelled_ignores_a_missing_activity():
+    st.session_state["activity_counts"] = {"eye_rest": 1}
+    guided_ui._note_activity_cancelled("")
+    assert st.session_state["activity_counts"] == {"eye_rest": 1}
+
+
+def test_a_cancelled_activity_is_not_counted_as_tried(monkeypatch):
+    """Start, cancel, and the picker must not call it tried."""
+
+    class _NothingStored:
+        class db:
+            @staticmethod
+            def activity_use_counts(student_id):
+                return {}
+
+    monkeypatch.setattr(guided_ui, "_service", lambda: _NothingStored())
+    st.session_state["activity_counts"] = {}
+
+    guided_ui._note_activity_started("box_breathing")
+    assert guided_ui.coverage(guided_ui.activity_counts()) == (1, 11)
+
+    guided_ui._note_activity_cancelled("box_breathing")
+    assert guided_ui.coverage(guided_ui.activity_counts()) == (0, 11)
+
+
+def test_the_shared_service_key_follows_any_source_under_app(monkeypatch, tmp_path):
+    """A source file changing under ``app/`` changes the key.
+
+    A cached service keeps the class it was constructed from, so a
+    repository.py edited while the server runs has to rebuild it -
+    otherwise the picker keeps calling the methods the previous version
+    had, which is how cancelling reached a Database with no
+    discard_session.
+    """
+    import os
+    from pathlib import Path
+
+    root = tmp_path / "repo"
+    source = root / "app" / "database" / "repository.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("class Database:\n    pass\n")
+    monkeypatch.setattr(guided_ui, "_ROOT", str(root))
+
+    before = guided_ui._service_cache_key()
+    assert "repository.py=" in before
+
+    source.write_text("class Database:\n    def discard_session(self):\n        pass\n")
+    os.utime(source, (1_700_000_000, 1_700_000_010))
+
+    assert guided_ui._service_cache_key() != before
+
+
+def test_the_shared_service_key_names_the_database_it_opens(monkeypatch, tmp_path):
+    monkeypatch.setenv("MINDMITRA_DB", str(tmp_path / "one.db"))
+    first = guided_ui._service_cache_key()
+    assert str(tmp_path / "one.db") in first
+
+    monkeypatch.setenv("MINDMITRA_DB", str(tmp_path / "two.db"))
+    assert guided_ui._service_cache_key() != first
+
+
+def test_a_service_is_shared_until_what_it_is_built_from_changes(
+    monkeypatch, tmp_path
+):
+    """One service per (database, source) - and no longer than that.
+
+    A cached service keeps the class it was constructed from, so source
+    edited while the server runs has to rebuild it. Without that the
+    picker would keep calling the previous start_session signature and
+    every start would raise TypeError.
+    """
+    monkeypatch.setenv("MINDMITRA_DB", str(tmp_path / "one.db"))
+
+    first = guided_ui._service()
+    assert guided_ui._service() is first
+
+    monkeypatch.setenv("MINDMITRA_DB", str(tmp_path / "two.db"))
+    assert guided_ui._service() is not first
+
+
+def test_the_shared_service_builds_its_database_from_the_current_source(
+    monkeypatch, tmp_path
+):
+    """The service must not be built from a Database class it once saw.
+
+    ``app.database`` binds ``Database`` at import, so a repository.py
+    edited while the server runs would otherwise leave the service
+    holding the previous class - a ``Database`` without the methods the
+    picker now calls, which is how cancelling hit ``discard_session``.
+    """
+    import app.database as database_package
+
+    class _StaleDatabase:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("the Database class imported at startup was used")
+
+    monkeypatch.setattr(database_package, "Database", _StaleDatabase)
+    monkeypatch.setattr(guided_ui, "Database", _StaleDatabase, raising=False)
+    monkeypatch.setenv("MINDMITRA_DB", str(tmp_path / "current.db"))
+
+    service = guided_ui._service()
+
+    assert hasattr(service.db, "discard_session")

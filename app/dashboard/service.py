@@ -228,6 +228,7 @@ class DashboardService:
         need: str,
         available_time_seconds: Optional[int] = None,
         preferences: Sequence[str] = (),
+        exclude: Sequence[str] = (),
         context: Optional[Mapping[str, Any]] = None,
         source: Optional[CaptureSource] = None,
         pre_scenario: str = "normal",
@@ -249,6 +250,12 @@ class DashboardService:
 
         ``record=False`` is a simulator demo: the activity is chosen and
         nothing is written (no student, session, consent, or window).
+
+        ``exclude`` names activities the engine must not recommend, which
+        is how the picker offers an activity the student has not tried
+        yet. It only narrows the pool: the caller must leave at least one
+        fitting activity out of the exclusion, or the engine falls back to
+        a neutral break.
         """
         if not record and consent_required:
             raise ValueError(
@@ -302,6 +309,7 @@ class DashboardService:
                 available_time_seconds=available_time_seconds,
                 context=ctx,
                 preferences=tuple(preferences),
+                excluded_activity_ids=tuple(exclude),
                 quality_status=quality_status,
                 state=prediction.label if prediction else None,
                 state_confidence=prediction.confidence if prediction else None,
@@ -434,6 +442,18 @@ class DashboardService:
             personalization_score=score,
             post_capture=post_capture,
         )
+
+    def discard_session(self, started: StartedSession) -> None:
+        """Throw a started session away without measuring or logging it.
+
+        Cancelling is not a reading: no post window is captured, no
+        response is analysed and nothing about the session stays in the
+        database. A demo start never wrote anything, so it is already
+        gone.
+        """
+        if not started.recorded:
+            return
+        self.db.discard_session(started.session_id)
 
     # ── internal ─────────────────────────────────────────────────────
 

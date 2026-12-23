@@ -50,6 +50,19 @@ footer,
   line-height: 1.5;
   color: #4d635e;
 }
+.mm-user {
+  margin: 0.7rem 0 0;
+  font-size: 0.85rem;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #4d635e;
+}
+.mm-user b {
+  color: #1b2c29;
+  font-weight: 640;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
 .mm-link {
   display: flex;
   flex-wrap: wrap;

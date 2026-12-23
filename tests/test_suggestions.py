@@ -14,6 +14,7 @@ from app.dashboard.suggestions import (
     merge_counts,
     need_activities,
     suggest_activity,
+    untried_exclusions,
 )
 
 
@@ -86,3 +87,27 @@ def test_activity_option_label_marks_an_activity_the_student_has_not_tried():
         activity_option_label("Eye rest", {"box_breathing": 3}, "eye_rest")
         == "Eye rest — not tried yet"
     )
+
+
+def test_untried_exclusions_leaves_out_only_what_has_been_tried():
+    candidates = ["box_breathing", "slow_breathing", "cyclic_sigh", "eye_rest"]
+    counts = {"box_breathing": 2, "eye_rest": 1}
+    assert untried_exclusions(candidates, counts) == ("box_breathing", "eye_rest")
+
+
+def test_untried_exclusions_is_empty_when_nobody_has_tried_anything():
+    candidates = ["box_breathing", "slow_breathing"]
+    assert untried_exclusions(candidates, {}) == ()
+    assert untried_exclusions(candidates, None) == ()
+
+
+def test_untried_exclusions_is_empty_when_everything_has_been_tried():
+    # Emptying the engine's pool would make it fall back to a neutral
+    # break instead of offering a repeat, so a full set is left alone.
+    candidates = ["box_breathing", "slow_breathing"]
+    counts = {"box_breathing": 1, "slow_breathing": 4}
+    assert untried_exclusions(candidates, counts) == ()
+
+
+def test_untried_exclusions_is_empty_for_no_candidates():
+    assert untried_exclusions([], {"box_breathing": 1}) == ()

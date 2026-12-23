@@ -88,6 +88,28 @@ def coverage(counts: Optional[Mapping[str, int]]) -> Tuple[int, int]:
     return tried, len(_CATALOGUE_IDS)
 
 
+def untried_exclusions(
+    activity_ids, counts: Optional[Mapping[str, int]] = None
+) -> Tuple[str, ...]:
+    """Activities to leave out so an automatic pick offers an untried one.
+
+    Returns the ids that have already been started, which is what stops
+    "Let MindMitra choose for me" from naming the same first activity
+    every time and leaving the coverage count stuck. Empty when every
+    candidate has been tried (there is nothing left to rotate to) or
+    when none has (nothing to leave out) - either way the caller must
+    pass no exclusions, because emptying the engine's pool makes it fall
+    back to a neutral break.
+    """
+    ids = [str(activity_id) for activity_id in activity_ids]
+    if not ids:
+        return ()
+    tried = [activity_id for activity_id in ids if _count(counts or {}, activity_id)]
+    if not tried or len(tried) == len(ids):
+        return ()
+    return tuple(tried)
+
+
 def activity_option_label(
     name: str, counts: Optional[Mapping[str, int]], activity_id: str
 ) -> str:

@@ -353,6 +353,41 @@ class Database:
         )
         self.conn.commit()
 
+    def discard_session(self, session_id: str) -> None:
+        """Delete everything written for one session.
+
+        What a student cancels never happened: the pre window existed only
+        to make the recommendation, so no response, no feature window, no
+        recommendation and no session row are left behind.
+        """
+        with self.conn:
+            self.conn.execute(
+                """
+                DELETE FROM personalization_updates
+                WHERE response_id IN (
+                    SELECT response_id FROM activity_responses
+                    WHERE session_id = ?
+                )
+                """,
+                (session_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM activity_responses WHERE session_id = ?",
+                (session_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM recommendations WHERE session_id = ?", (session_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM feature_windows WHERE session_id = ?", (session_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM sensor_recordings WHERE session_id = ?", (session_id,)
+            )
+            self.conn.execute(
+                "DELETE FROM sessions WHERE session_id = ?", (session_id,)
+            )
+
     # ── recordings / activities / recommendations ────────────────────
 
     def log_recording(
